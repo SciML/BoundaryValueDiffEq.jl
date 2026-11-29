@@ -1,6 +1,7 @@
 using ADTypes: AutoFiniteDiff, AutoForwardDiff, AutoSparse
 import BoundaryValueDiffEqMIRK as MIRK
 using BoundaryValueDiffEqCore: BVPJacobianAlgorithm
+using ForwardDiff: Dual
 using SciMLBase: BVPFunction, BVProblem, init, solve, successful_retcode
 using SparseConnectivityTracer: TracerSparsityDetector
 using Test
@@ -181,5 +182,49 @@ end
                 @test sol(1.375, Val{1}) ≈ [5.75]
             end
         end
+    end
+end
+
+@testset "Endpoint RHS calling conventions in solve" begin
+    function endpoint_bc(sol, p, t)
+        return [only(sol(first(t))) + only(sol(first(t), Val{1})) - 2.0]
+    end
+    endpoint_bc!(res, sol, p, t) = copyto!(res, endpoint_bc(sol, p, t))
+
+    function check_unit_slope(f, bc, guess, alg)
+        prob = BVProblem(f, bc, guess, (0.0, 1.0))
+        sol = solve(prob, alg; dt = 0.25, adaptive = false)
+        @test successful_retcode(sol)
+        @test [only(first(sol.u)), only(last(sol.u))] ≈ [1.0, 2.0]
+    end
+
+    @testset "Branching RHS with global tracing" begin
+        branching_rhs(u, p, t) = [u[1] > 0 ? 1.0 : 2.0]
+        bc_diffmode = AutoSparse(AutoForwardDiff(); sparsity_detector = TracerSparsityDetector())
+        jac_alg = BVPJacobianAlgorithm(; bc_diffmode, nonbc_diffmode = AutoForwardDiff())
+        check_unit_slope(branching_rhs, endpoint_bc, [1.5], MIRK.MIRK4(; jac_alg))
+    end
+
+    @testset "Typed RHS with default local tracing" begin
+        strict_rhs(u::AbstractVector{<:Union{Float64, Dual}}, p, t) = [1.0]
+        function local_bc(sol, p, t)
+            slope = only(sol(first(t), Val{1}))
+            return [slope > 0 ? only(sol(first(t))) + slope - 2.0 : 1.0]
+        end
+        check_unit_slope(strict_rhs, local_bc, [1.5], MIRK.MIRK4())
+    end
+
+    for guess in (1.5, [1.5])
+        @testset "Scalar RHS with guess $guess" begin
+            scalar_rhs(u, p, t) = 1.0
+            check_unit_slope(scalar_rhs, endpoint_bc, guess, MIRK.MIRK4())
+        end
+    end
+
+    @testset "In-place RHS accepting a stage column" begin
+        stage_rhs!(du::SubArray, u, p, t) = fill!(du, 1.0)
+        value_bc!(res, sol, p, t) = (res[1] = only(sol(first(t))) - 1.0)
+        check_unit_slope(stage_rhs!, value_bc!, [1.5], MIRK.MIRK4())
+        check_unit_slope(stage_rhs!, endpoint_bc!, [1.5], MIRK.MIRK4())
     end
 end
