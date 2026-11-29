@@ -44,6 +44,44 @@ using Test
     @test all(u -> u ≈ [1.5, 2.5], sol.u)
 end
 
+@testset "Explicit second-order AD in a MIRK optimization solve" begin
+    using ADTypes: AutoForwardDiff
+    using DifferentiationInterface: SecondOrder
+    using OptimizationIpopt
+
+    function zero_dynamics!(du, u, p, t)
+        return fill!(du, 0)
+    end
+    function boundary!(resid, u, p, t)
+        return resid[1] = u(0.0)[1]^2 - 2.25
+    end
+    function cubic_cost(u, p)
+        x, y = u(0.0)
+        return x^3 + x * y + 3 * y^2 - 16.5 * y
+    end
+    prob = BVProblem(
+        BVPFunction(zero_dynamics!, boundary!; cost = cubic_cost, bcresid_prototype = zeros(1)),
+        [1.25, 2.0], (0.0, 1.0)
+    )
+    pair = SecondOrder(AutoForwardDiff(; chunksize = 1), AutoForwardDiff())
+    jac_alg = BVPJacobianAlgorithm(; bc_diffmode = AutoFiniteDiff(), nonbc_diffmode = pair)
+    alg = MIRK4(; jac_alg, optimize = IpoptOptimizer(; hessian_approximation = "exact"))
+
+    sol = @test_nowarn solve(prob, alg; dt = 0.5, adaptive = false)
+    @test SciMLBase.successful_retcode(sol)
+    @test all(u -> u ≈ [1.5, 2.5], sol.u)
+
+    opt_cache = sol.original.cache
+    hess = float.(opt_cache.f.lag_hess_prototype)
+    multipliers = zeros(length(opt_cache.ucons))
+    multipliers[1] = 3
+    # The objective and the weighted boundary constraint both act on the first mesh point.
+    opt_cache.f.lag_h(hess, repeat([1.5, 2.5], length(sol.u)), 2.0, multipliers)
+    expected = zeros(size(hess))
+    expected[1:2, 1:2] .= [24.0 2.0; 2.0 12.0]
+    @test hess ≈ expected
+end
+
 for order in (2, 3, 4, 5, 6)
     s = Symbol("MIRK$(order)")
     @eval mirk_solver(::Val{$order}, args...; kwargs...) = $(s)(args...; kwargs...)

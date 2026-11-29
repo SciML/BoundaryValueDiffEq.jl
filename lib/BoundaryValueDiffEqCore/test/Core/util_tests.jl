@@ -1,6 +1,14 @@
 using BoundaryValueDiffEqCore
+using ADTypes: AutoSymbolics, dense_ad
+using DifferentiationInterface: SecondOrder
 using SciMLBase
 using Test
+
+@testset "Symbolics Hessian backend selection" begin
+    symbolic = AutoSymbolics()
+    backend = BoundaryValueDiffEqCore.__optimization_second_order_ad(symbolic)
+    @test dense_ad(backend) === SecondOrder(symbolic, symbolic)
+end
 
 module ExternalBVPAlgorithmExtension
     using BoundaryValueDiffEqCore, SciMLBase
