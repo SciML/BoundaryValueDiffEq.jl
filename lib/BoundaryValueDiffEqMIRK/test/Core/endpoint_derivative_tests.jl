@@ -6,6 +6,7 @@ using LinearAlgebra: Diagonal, I
 using SciMLBase: BVPFunction, BVProblem, init, solve, successful_retcode
 using SparseArrays: nnz, sparse
 using SparseConnectivityTracer: TracerSparsityDetector
+using StaticArrays: MVector
 using Test
 
 @testset "MIRK boundary callback endpoint derivatives" begin
@@ -327,4 +328,27 @@ end
     trial[2] = 2
     jac = MIRK.DI.jacobian(loss, prep, mode, trial)
     @test jac ≈ sparse([1, 1, 2], [1, 2, 2], [1.0, 4.0, 1.0], 2, length(trial))
+end
+
+@testset "Endpoint RHS uses the collocation state layout" begin
+    rhs(u::Vector{Float64}, p, t) = 1.0
+    function rhs!(du::SubArray{Float64, 1, Matrix{Float64}}, u::Vector{Float64}, p, t)
+        du[1] = 1.0
+        return nothing
+    end
+
+    value_bc(sol, p, t) = [only(sol(last(t))) - 2]
+    derivative_bc(sol, p, t) = [only(sol(last(t))) + only(sol(last(t), Val{1})) - 3]
+    value_bc!(res, sol, p, t) = copyto!(res, value_bc(sol, p, t))
+    derivative_bc!(res, sol, p, t) = copyto!(res, derivative_bc(sol, p, t))
+
+    guess = AbstractVector{Float64}[[0.5], [0.5], [0.5], [0.5], MVector(0.5)]
+    alg = MIRK.MIRK4(jac_alg = BVPJacobianAlgorithm(AutoFiniteDiff()))
+    for (f, bc) in ((rhs, value_bc), (rhs, derivative_bc), (rhs!, value_bc!), (rhs!, derivative_bc!))
+        @testset "$(nameof(bc))" begin
+            sol = solve(BVProblem(f, bc, guess, (0.0, 1.0)), alg; adaptive = false)
+            @test successful_retcode(sol)
+            @test [only(first(sol.u)), only(last(sol.u))] ≈ [1, 2]
+        end
+    end
 end
