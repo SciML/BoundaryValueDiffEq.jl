@@ -269,12 +269,17 @@ A positive `dt` sets the initial native mesh spacing and is required when the
 initial guess provides no mesh. COLSYS can adapt the mesh during the solve.
 By default the solution saves the final native mesh. Supply `saveat` as a positive
 interval or sorted times to control the saved samples separately. `sol(t)` uses
-the native collocation polynomial for state values. COLSYS does not support the
-`maxiters` solve keyword or interpolation derivatives.
+the native collocation polynomial for state values. Times are converted to finite
+`Float64` values for the native backend. Unsupported solve keywords, including
+`maxiters`, `abstol`, `dense`, `save_start`, and `save_end`, throw an error.
+Interpolation derivatives are not supported.
 
 !!! note
 
-    Only available if the `BVPInterface` package is loaded.
+    Only available if the `BVPInterface` package is loaded. `BVPInterface` and
+    its native solver libraries have solver-specific license terms separate from
+    BoundaryValueDiffEq; review that package's license information before use or
+    redistribution.
 """
 struct COLSYS <: AbstractBoundaryValueDiffEqAlgorithm
     bvpclass::Int

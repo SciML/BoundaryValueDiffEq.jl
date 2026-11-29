@@ -6,7 +6,7 @@ module BoundaryValueDiffEqBVPInterfaceExt
 
     using BoundaryValueDiffEq: COLSYS
     using BoundaryValueDiffEqCore: __extract_u0, __initial_guess_length, __extract_mesh,
-        __flatten_initial_guess, __get_bcresid_prototype, __initial_guess, _process_verbose_param
+        __flatten_initial_guess, __initial_guess, _process_verbose_param
     using BVPInterface: OptionsODE, OPT_BVPCLASS, OPT_COLLOCATIONPTS,
         OPT_DIAGNOSTICOUTPUT, OPT_MAXSUBINTERVALS, OPT_RTOL, OPT_ADDGRIDPOINTS,
         OPT_SUBINTERVALS, colsys, evalSolution, getSolutionGrid
@@ -20,14 +20,19 @@ module BoundaryValueDiffEqBVPInterfaceExt
         solution::S
     end
 
+    const COLSYS_NATIVE_LOCK = ReentrantLock()
+
     SciMLBase.interp_summary(::COLSYSInterpolation) = "COLSYS collocation polynomial"
 
     function (interp::COLSYSInterpolation)(t::Real, idxs, deriv, p, continuity::Symbol = :left)
         native = interp.solution
         native === nothing && throw(ArgumentError("COLSYS returned no solution to interpolate."))
         deriv === Val{0} || throw(ArgumentError("COLSYS interpolation supports state values only."))
-        native.t_a <= Float64(t) <= native.t_b || throw(DomainError(t, "COLSYS evaluation outside tspan."))
-        u = evalSolution(native, t)
+        tnative = Float64(t)
+        native.t_a <= tnative <= native.t_b || throw(DomainError(t, "COLSYS evaluation outside tspan."))
+        u = lock(COLSYS_NATIVE_LOCK) do
+            evalSolution(native, tnative)
+        end
         return idxs === nothing ? u : u[idxs]
     end
 
@@ -40,17 +45,46 @@ module BoundaryValueDiffEqBVPInterfaceExt
         return out
     end
 
+    function (interp::COLSYSInterpolation)(out, ts::AbstractVector, idxs, deriv, p, continuity::Symbol)
+        values = interp(ts, idxs, deriv, p, continuity).u
+        length(out) == length(values) ||
+            throw(DimensionMismatch("output storage must have one entry per time point"))
+        for i in eachindex(out, values)
+            if values[i] isa AbstractArray
+                copyto!(out[i], values[i])
+            else
+                out[i] = values[i]
+            end
+        end
+        return out
+    end
+
+    function native_time(t, label)
+        tnative = Float64(t)
+        isfinite(tnative) ||
+            throw(ArgumentError("COLSYS requires $label to be representable as a finite `Float64`."))
+        return tnative
+    end
+
     function SciMLBase.__solve(
             prob::BVProblem, alg::COLSYS; maxiters = nothing,
             reltol = 1.0e-3, dt = 0.0, saveat = nothing, verbose = true, kwargs...
         )
         maxiters === nothing || throw(ArgumentError("COLSYS does not support `maxiters`."))
+        isempty(kwargs) || throw(
+            ArgumentError(
+                "COLSYS does not support keyword arguments: $(join(sort!(string.(collect(keys(kwargs)))), ", "))."
+            )
+        )
 
         verbose_spec = _process_verbose_param(verbose)
         t₀, t₁ = prob.tspan
-        isfinite(t₀) && isfinite(t₁) && t₀ < t₁ ||
-            throw(ArgumentError("COLSYS requires a finite, increasing `tspan`."))
-        isfinite(dt) && dt >= 0 || throw(ArgumentError("COLSYS requires a finite, nonnegative `dt`."))
+        t₀ = native_time(t₀, "the lower `tspan` endpoint")
+        t₁ = native_time(t₁, "the upper `tspan` endpoint")
+        t₀ < t₁ ||
+            throw(ArgumentError("COLSYS requires an increasing `tspan` after conversion to `Float64`."))
+        dt = native_time(dt, "`dt`")
+        dt >= 0 || throw(ArgumentError("COLSYS requires a nonnegative `dt`."))
         capacity = alg.max_num_subintervals
         capacity >= 6 || throw(ArgumentError("COLSYS requires `max_num_subintervals` of at least 6."))
 
@@ -83,15 +117,22 @@ module BoundaryValueDiffEqBVPInterfaceExt
             n >= 1 || throw(ArgumentError("`dt` must be positive when the initial guess supplies no mesh."))
             sample_times
         end
-        initial_points = filter(t -> Float64(t₀) < t < Float64(t₁), Float64.(initial_mesh))
+        initial_points = filter(t -> t₀ < t < t₁, Float64.(initial_mesh))
 
         output_times = if saveat === nothing
             nothing
         elseif saveat isa Real
-            isfinite(saveat) && saveat > 0 || throw(ArgumentError("COLSYS requires a positive, finite `saveat` interval."))
-            __extract_mesh(nothing, t₀, t₁, float(saveat))
-        elseif saveat isa AbstractVector && issorted(saveat) && all(t -> t₀ <= t <= t₁, saveat)
-            collect(saveat)
+            savestep = native_time(saveat, "the `saveat` interval")
+            savestep > 0 || throw(ArgumentError("COLSYS requires a positive `saveat` interval."))
+            times = [t₀]
+            append!(times, collect((t₀ + savestep):savestep:t₁))
+            last(times) == t₁ || push!(times, t₁)
+            times
+        elseif saveat isa AbstractVector && issorted(saveat)
+            times = Float64.(collect(saveat))
+            all(isfinite, times) && all(t -> t₀ <= t <= t₁, times) ||
+                throw(ArgumentError("COLSYS `saveat` times must be finite `Float64` values in `tspan`."))
+            times
         else
             throw(ArgumentError("COLSYS `saveat` must be a positive interval or sorted times in `tspan`."))
         end
@@ -118,7 +159,11 @@ module BoundaryValueDiffEqBVPInterfaceExt
         end
 
         if prob.problem_type isa TwoPointBVProblem
-            bcresid_prototype, _ = __get_bcresid_prototype(prob.problem_type, prob, u0)
+            bcresid_prototype = if prob.f.bcresid_prototype !== nothing
+                prob.f.bcresid_prototype.x
+            else
+                first(prob.f.bc)(u0, prob.p), last(prob.f.bc)(u0, prob.p)
+            end
             n_bc_a = length(first(bcresid_prototype))
             n_bc_b = length(last(bcresid_prototype))
             zeta = vcat(fill(t₀, n_bc_a), fill(t₁, n_bc_b))
@@ -146,7 +191,9 @@ module BoundaryValueDiffEqBVPInterfaceExt
         else
             (alg.zeta !== nothing && alg.bc_func !== nothing && alg.dbc_func !== nothing) ||
                 throw(ArgumentError("Multipoint COLSYS problems require `zeta`, `bc_func`, and `dbc_func`."))
-            zeta = collect(alg.zeta)
+            zeta = Float64.(collect(alg.zeta))
+            all(isfinite, zeta) ||
+                throw(ArgumentError("COLSYS requires finite `Float64` `zeta` values."))
             issorted(zeta) || throw(ArgumentError("COLSYS requires `zeta` in ascending order."))
             bc = alg.bc_func
             Dbc = alg.dbc_func
@@ -168,7 +215,9 @@ module BoundaryValueDiffEqBVPInterfaceExt
             return nothing
         end
 
-        sol, retcode, stats = colsys([t₀, t₁], orders, zeta, rhs, Drhs, bc, Dbc, guess, opt)
+        sol, retcode, stats = lock(COLSYS_NATIVE_LOCK) do
+            colsys([t₀, t₁], orders, zeta, rhs, Drhs, bc, Dbc, guess, opt)
+        end
 
         if retcode == 0
             @SciMLMessage(
@@ -209,9 +258,12 @@ module BoundaryValueDiffEqBVPInterfaceExt
         end
 
         # BVPInterface 0.1 returns the first n grid points of the n+1 native nodes.
-        mesh = output_times === nothing ? [filter(<(Float64(t₁)), grid); Float64(t₁)] : output_times
+        mesh = output_times === nothing ? [filter(<(t₁), grid); t₁] : output_times
+        saved_values = lock(COLSYS_NATIVE_LOCK) do
+            [evalSolution(sol, t) for t in mesh]
+        end
         return SciMLBase.build_solution(
-            prob, alg, mesh, [evalSolution(sol, t) for t in mesh];
+            prob, alg, mesh, saved_values;
             interp = COLSYSInterpolation(sol), dense = true,
             retcode = retcode > 0 ? ReturnCode.Success : ReturnCode.Failure,
             stats = destats, original = (sol, retcode, stats)

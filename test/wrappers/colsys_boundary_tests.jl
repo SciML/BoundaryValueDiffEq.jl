@@ -1,3 +1,4 @@
+using Base.Threads: Threads
 using BoundaryValueDiffEq: COLSYS, solve
 using BVPInterface: BVPInterface
 using SciMLBase: BVProblem, BVPFunction, TwoPointBVProblem, successful_retcode
@@ -117,7 +118,7 @@ end
     @testset "Multipoint conditions" begin
         fakebc!(resid, sol, p, t) = nothing
         prob = BVProblem(rhs!, fakebc!, [1.0, 0.0], tspan)
-        for zeta in ([0.25, 0.75], [0.0, 0.75])
+        for zeta in ([0.25, 0.75], [0.0, 0.75], [big"0.25", big"0.75"])
             function bc(i, u, resid)
                 resid[1] = i == 1 ? u[2] - 2 : u[1] - exact(zeta[2])[1]
                 return nothing
@@ -166,6 +167,58 @@ end
         out = zeros(1)
         sol(out, 0.5)
         @test out ≈ [0.25] atol = 1.0e-9
+        vector_out = [zeros(1), zeros(1)]
+        sol(vector_out, [0.3, 0.7])
+        @test vector_out[1] ≈ [0.09] atol = 1.0e-9
+        @test vector_out[2] ≈ [0.49] atol = 1.0e-9
+    end
+
+    @testset "Threaded collocation interpolation" begin
+        sol = solve(curved, COLSYS(; bvpclass = 0); reltol = 1.0e-10, saveat = [0.0, 1.0])
+        times = collect(range(0.0, 1.0; length = 20_000))
+        values = zeros(length(times))
+        Threads.@threads for i in eachindex(times)
+            values[i] = sol(times[i])[1]
+        end
+        @test maximum(abs(values[i] - times[i]^2) for i in eachindex(times)) < 1.0e-9
+    end
+
+    @testset "Scalar saveat uses the requested step" begin
+        sol = solve(curved, COLSYS(; bvpclass = 0); reltol = 1.0e-10, saveat = 0.3)
+        @test successful_retcode(sol)
+        @test sol.t == [0.0, 0.3, 0.6, 0.9, 1.0]
+    end
+
+    @testset "Float64-native time conversion" begin
+        bigtspan = (big"0.1", big"0.3")
+        bigprob = TwoPointBVProblem(curved_rhs, (curved_left, empty_bc), [[0.0]], bigtspan; nlls = false)
+        sol = solve(
+            bigprob, COLSYS(; bvpclass = 0); reltol = 1.0e-10,
+            saveat = [big"0.1", big"0.3"]
+        )
+        t₀ = Float64(first(bigtspan))
+        @test successful_retcode(sol)
+        @test sol.t == [t₀, Float64(last(bigtspan))]
+        @test sol(big"0.1") ≈ [0.0] atol = 1.0e-9
+        @test sol(0.2) ≈ [0.2^2 - t₀^2] atol = 1.0e-9
+    end
+
+    @testset "Typed one-component boundary callback" begin
+        typed_left(u::AbstractVector, p) = [u[1]]
+        typed_empty(u::AbstractVector, p) = Float64[]
+        prob = TwoPointBVProblem(
+            curved_rhs, (typed_left, typed_empty), [[0.0]], tspan; nlls = false
+        )
+        sol = solve(prob, COLSYS(; bvpclass = 0); reltol = 1.0e-10, saveat = [0.0, 1.0])
+        @test successful_retcode(sol)
+        @test sol(0.5) ≈ [0.25] atol = 1.0e-9
+    end
+
+    @testset "Unsupported solve keywords" begin
+        alg = COLSYS(; bvpclass = 0)
+        @test_throws ArgumentError solve(curved, alg; dense = false)
+        @test_throws ArgumentError solve(curved, alg; abstol = 1.0e-12)
+        @test_throws ArgumentError solve(curved, alg; save_start = false)
     end
 
     @testset "Native initial mesh and output sampling" begin
