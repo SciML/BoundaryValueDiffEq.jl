@@ -1,7 +1,8 @@
-using ADTypes: AutoFiniteDiff, AutoForwardDiff
+using ADTypes: AutoFiniteDiff, AutoForwardDiff, AutoSparse
 import BoundaryValueDiffEqMIRK as MIRK
 using BoundaryValueDiffEqCore: BVPJacobianAlgorithm
 using SciMLBase: BVPFunction, BVProblem, init, solve, successful_retcode
+using SparseConnectivityTracer: TracerSparsityDetector
 using Test
 
 @testset "MIRK boundary callback endpoint derivatives" begin
@@ -127,7 +128,8 @@ end
     end
     slope_bc(sol, p, t) = [sol(first(t), Val{1})[1] - p]
     slope_bc!(res, sol, p, t) = copyto!(res, slope_bc(sol, p, t))
-    for bc_diffmode in (AutoForwardDiff(), missing)
+    global_bc = AutoSparse(AutoForwardDiff(); sparsity_detector = TracerSparsityDetector())
+    for bc_diffmode in (AutoForwardDiff(), missing, global_bc)
         for (f, bc) in ((strict_rhs!, slope_bc!), (strict_rhs, slope_bc))
             @testset "$(nameof(f)), boundary mode $(bc_diffmode)" begin
                 jac_alg = BVPJacobianAlgorithm(; bc_diffmode, nonbc_diffmode = AutoFiniteDiff())
