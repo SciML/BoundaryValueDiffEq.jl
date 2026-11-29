@@ -1,9 +1,9 @@
-@testitem "COLSYS crossed endpoint conditions" begin
-    using BoundaryValueDiffEq: COLSYS, solve
-    using BVPInterface: BVPInterface
-    using SciMLBase: TwoPointBVProblem, successful_retcode
-    using Test: @test, @testset
+using BoundaryValueDiffEq: COLSYS, solve
+using BVPInterface: BVPInterface
+using SciMLBase: TwoPointBVProblem, successful_retcode
+using Test: @test, @testset
 
+@testset "COLSYS crossed endpoint conditions" begin
     function rhs!(du, u, p, t)
         du[1] = u[2]
         du[2] = 0

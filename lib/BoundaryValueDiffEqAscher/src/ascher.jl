@@ -1,4 +1,4 @@
-@concrete struct AscherCache{iip, T}
+@concrete struct AscherCache{iip, T} <: AbstractBoundaryValueDiffEqCache
     prob
     f
     jac
@@ -11,16 +11,13 @@
     ncomp
     ny
     p
-    zeta
-    fixpnt
     alg
     pt
+    f_prototype
     bcresid_prototype
 
-    residual
-    zval
-    yval
-    gval
+    # One scratch bundle per mesh interval, so backend work items do not alias
+    collocation_cache
 
     error
 
@@ -38,35 +35,27 @@
     ipvtw
     TU
     valstr
+    nlsolve_kwargs
+    optimize_kwargs
     kwargs
+    verbose
 end
 
 Base.eltype(::AscherCache{iip, T}) where {iip, T} = T
 
-function get_fixed_points(prob::BVProblem, alg::AbstractAscher)
-    t₀ = prob.tspan[1]
-    t₁ = prob.tspan[2]
-    fixpnt = sort(alg.zeta)
-    zeta = copy(alg.zeta)
-
-    if prob.problem_type isa TwoPointBVProblem
-        return zeta, Vector{eltype(zeta)}(undef, 0)
-    else
-        filter!(x -> (x ≉ t₀) && (x ≉ t₁), fixpnt)
-        return zeta, fixpnt
-    end
-end
-
-function SciMLBase.__init(prob::BVProblem, alg::AbstractAscher; dt = 0.0,
-        adaptive = true, abstol = 1e-4, kwargs...)
+function SciMLBase.__init(
+        prob::BVProblem, alg::AbstractAscher; dt = 0.0, controller = GlobalErrorControl(),
+        adaptive = true, abstol = 1.0e-4, nlsolve_kwargs = (; abstol),
+        optimize_kwargs = (; abstol), verbose = DEFAULT_VERBOSE, kwargs...
+    )
+    verbose_spec = _process_verbose_param(verbose)
     (; tspan, p) = prob
     _, T, ncy, n, u0 = __extract_problem_details(prob; dt, check_positive_dt = true)
     t₀, t₁ = tspan
-    ny = ncy - rank(prob.f.mass_matrix)
+    ny = prob.f.mass_matrix isa LinearAlgebra.UniformScaling ? 0 : ncy - rank(prob.f.mass_matrix)
     ncomp = ncy - ny
 
     k = alg_stage(alg)
-    zeta::Vector, fixpnt = get_fixed_points(prob, alg)
     kdy = k * ncy
     @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
 
@@ -77,19 +66,23 @@ function SciMLBase.__init(prob::BVProblem, alg::AbstractAscher; dt = 0.0,
 
     TU = constructAscher(alg, T)
 
-    residual = Vector{T}(undef, ncy)
     zval = Vector{T}(undef, ncomp)
     yval = Vector{T}(undef, ny)
-    gval = Vector{T}(undef, ncomp)
+    collocation_cache = [__ascher_collocation_scratch(T, ncomp, ny) for _ in 1:n]
     lz = [similar(zval) for _ in 1:(n + 1)]
     fill!.(lz, T(0))
     ly = [similar(yval) for _ in 1:(n + 1)]
     fill!.(ly, T(0))
-    dmz = [[zeros(Float64, ncy) for _ in 1:k] for _ in 1:n]
+    if u0 isa AbstractArray{<:Number}
+        for zi in lz
+            zi .= vec(u0)[1:ncomp]
+        end
+    end
+    dmz = [[zeros(T, ncy) for _ in 1:k] for _ in 1:n]
     dmv = [[zeros(T, ncy) for _ in 1:k] for _ in 1:n]
     delz = [similar(zval) for _ in 1:(n + 1)]
-    deldmz = [[zeros(ncy) for _ in 1:k] for _ in 1:n]
-    dqdmz = [[zeros(ncy) for _ in 1:k] for _ in 1:n]
+    deldmz = [[zeros(T, ncy) for _ in 1:k] for _ in 1:n]
+    dqdmz = [[zeros(T, ncy) for _ in 1:k] for _ in 1:n]
     w = [zeros(kdy, kdy) for _ in 1:n]
     v = [zeros(kdy, ncomp) for _ in 1:n]
     pvtg = zeros(Int, ncomp * (n + 1))
@@ -100,7 +93,8 @@ function SciMLBase.__init(prob::BVProblem, alg::AbstractAscher; dt = 0.0,
 
     iip = isinplace(prob)
 
-    f, bc = if prob.u0 isa AbstractVector
+    f,
+        bc = if prob.u0 isa AbstractVector
         prob.f, prob.f.bc
     elseif iip
         vecf! = @closure (du, u, p, t) -> __vec_f!(du, u, p, t, prob.f, size(u0))
@@ -112,6 +106,7 @@ function SciMLBase.__init(prob::BVProblem, alg::AbstractAscher; dt = 0.0,
         vecf, vecbc
     end
 
+    f_prototype = isnothing(prob.f.f_prototype) ? nothing : __vec(prob.f.f_prototype)
     bcresid_prototype, _ = __get_bcresid_prototype(prob.problem_type, prob, u0)
 
     if prob.f.jac === nothing
@@ -136,68 +131,74 @@ function SciMLBase.__init(prob::BVProblem, alg::AbstractAscher; dt = 0.0,
     end
 
     if prob.f.bcjac === nothing
-        bcjac = construct_bc_jac(prob, bcresid_prototype, prob.problem_type)
+        bcjac = prob.problem_type isa StandardBVProblem ? nothing : construct_bc_jac(prob)
     else
         bcjac = prob.f.bcjac
     end
 
-    g = build_almost_block_diagonals(zeta, ncomp, mesh, T)
+    g = if prob.problem_type isa TwoPointBVProblem
+        build_almost_block_diagonals(length(first(bcresid_prototype)), ncomp, mesh, T)
+    else
+        nothing
+    end
     cache = AscherCache{iip, T}(
         prob, f, jac, bc, bcjac, k, copy(mesh), mesh, mesh_dt, ncomp, ny, p,
-        zeta, fixpnt, alg, prob.problem_type, bcresid_prototype, residual,
-        zval, yval, gval, err, g, w, v, lz, ly, dmz, delz, deldmz, dqdmz,
-        dmv, pvtg, pvtw, TU, valst, (; abstol, dt, adaptive, kwargs...))
+        alg, prob.problem_type, f_prototype, bcresid_prototype, collocation_cache,
+        err, g, w, v, lz, ly, dmz, delz, deldmz, dqdmz, dmv, pvtg, pvtw, TU, valst,
+        nlsolve_kwargs, optimize_kwargs, (; abstol, dt, adaptive, controller, kwargs...), verbose_spec
+    )
     return cache
 end
 
-function __split_ascher_kwargs(; abstol, dt, adaptive = true, kwargs...)
-    return ((abstol, adaptive, dt), (; abstol, adaptive, kwargs...))
-end
-
 function SciMLBase.solve!(cache::AscherCache{iip, T}) where {iip, T}
-    (abstol, adaptive, _), kwargs = __split_ascher_kwargs(; cache.kwargs...)
+    (abstol, adaptive, _, _), _ = __split_kwargs(; cache.kwargs...)
     info::ReturnCode.T = ReturnCode.Success
 
     # We do the first iteration outside the loop to preserve type-stability of the
     # `original` field of the solution
-    z, y, info, error_norm = __perform_ascher_iteration(cache, abstol, adaptive; kwargs...)
+    z, y, info, error_norm = __perform_ascher_iteration(cache, abstol, adaptive)
 
     if adaptive
         while SciMLBase.successful_retcode(info) && norm(error_norm) > abstol
-            z, y, info, error_norm = __perform_ascher_iteration(
-                cache, abstol, adaptive; kwargs...)
+            z, y, info, error_norm = __perform_ascher_iteration(cache, abstol, adaptive)
         end
     end
     u = [vcat(zᵢ, yᵢ) for (zᵢ, yᵢ) in zip(z, y)]
 
     return SciMLBase.build_solution(
-        cache.prob, cache.alg, cache.original_mesh, u; retcode = info)
+        cache.prob, cache.alg, cache.original_mesh, u;
+        interp = __ascher_interpolation(cache), retcode = info
+    )
 end
 
-function __perform_ascher_iteration(cache::AscherCache{iip, T}, abstol, adaptive::Bool;
-        nlsolve_kwargs = (;), kwargs...) where {iip, T}
+function __perform_ascher_iteration(cache::AscherCache{iip, T}, abstol, adaptive::Bool) where {
+        iip, T,
+    }
     info::ReturnCode.T = ReturnCode.Success
-    nlprob::NonlinearProblem = __construct_nlproblem(cache)
-    nlsolve_alg = __concrete_nonlinearsolve_algorithm(nlprob, cache.alg.nlsolve)
-    nlsol = __solve(nlprob, nlsolve_alg; abstol, kwargs..., nlsolve_kwargs...)
+    nlprob = __construct_nlproblem(cache)
+    solve_alg = __concrete_solve_algorithm(nlprob, cache.alg.nlsolve, cache.alg.optimize)
+    kwargs = __concrete_kwargs(
+        cache.alg.nlsolve, cache.alg.optimize, cache.nlsolve_kwargs, cache.optimize_kwargs,
+        cache.verbose
+    )
+    nlsol = __internal_solve(nlprob, solve_alg; kwargs...)
+    __ascher_store_global!(cache, nlsol.u)
     error_norm = 2 * abstol
     info = nlsol.retcode
 
-    N = length(cache.mesh)
-
-    z = copy(cache.z)
-    y = copy(cache.y)
-    for i in 1:N
-        @views approx(cache, cache.mesh[i], z[i], y[i])
+    z = map(copy, cache.z)
+    y = map(copy, cache.y)
+    for (i, m) in enumerate(cache.mesh)
+        @views approx(cache, m, z[i], y[i])
     end
-
-    # Preserve dmz, and mesh for the mesh selection
-    dmz = copy(cache.dmz)
-    mesh = copy(cache.mesh)
-    mesh_dt = copy(cache.mesh_dt)
 
     # Early terminate if non-adaptive
     (adaptive == false) && return z, y, info, error_norm
+
+    # Preserve only the values needed for adaptive mesh selection.
+    dmz = [map(copy, interval) for interval in cache.dmz]
+    mesh = copy(cache.mesh)
+    mesh_dt = copy(cache.mesh_dt)
 
     # for error estimation
     # we construct a double mesh and solve the problem on halved mesh again to obtain the error estimation
@@ -207,8 +208,9 @@ function __perform_ascher_iteration(cache::AscherCache{iip, T}, abstol, adaptive
         __expand_cache_for_error!(cache)
 
         _nlprob = __construct_nlproblem(cache)
-        nlsol = __solve(_nlprob, nlsolve_alg; abstol, kwargs..., nlsolve_kwargs...)
+        nlsol = solve(_nlprob, solve_alg; kwargs...)
 
+        __ascher_store_global!(cache, nlsol.u)
         error_norm = error_estimate!(cache)
         if norm(error_norm) > abstol
             mesh_selector!(cache, z, dmz, mesh, mesh_dt, abstol)
@@ -232,7 +234,7 @@ end
 function __expand_cache_for_error!(cache::AscherCache)
     (; ncomp, ny, mesh) = cache
     Nₙ = length(mesh)
-    __append_abd!(cache)
+    cache.pt isa TwoPointBVProblem && __append_abd!(cache)
     __append_similar!(cache.z, Nₙ)
     __append_similar!(cache.y, Nₙ)
     __append_similar!(cache.dmz, Nₙ - 1)
@@ -245,6 +247,10 @@ function __expand_cache_for_error!(cache::AscherCache)
     __append_similar!(cache.ipvtg, Nₙ * ncomp)
     __append_similar!(cache.ipvtw, Nₙ - 1)
     __append_similar!(cache.error, Nₙ - 1)
+    for _ in 1:((Nₙ - 1) - length(cache.collocation_cache))
+        push!(cache.collocation_cache, __ascher_collocation_scratch(eltype(cache), ncomp, ny))
+    end
+    resize!(cache.collocation_cache, Nₙ - 1)
     return cache
 end
 
@@ -252,6 +258,7 @@ end
 function __expand_cache_for_next_iter!(cache::AscherCache)
     (; mesh) = cache
     Nₙ = length(mesh)
+    __expand_cache_for_error!(cache)
     resize!(cache.original_mesh, Nₙ)
     copyto!(cache.original_mesh, mesh)
     __append_similar!(cache.valstr, 2 * Nₙ)
@@ -260,25 +267,24 @@ end
 
 function __append_similar!(x::AbstractVector{T}, n) where {T}
     N = n - length(x)
-    N == 0 && return x
-    N < 0 && throw(ArgumentError("Cannot append a negative number of elements"))
+    N <= 0 && return resize!(x, n)
     append!(x, [zero(T) for _ in 1:N])
     return x
 end
 
-function __append_similar!(
-        x::AbstractVector{<:AbstractArray{T}}, n) where {T <: AbstractArray}
+function __append_similar!(x::AbstractVector{<:AbstractArray{T}}, n) where {
+        T <:
+        AbstractArray,
+    }
     N = n - length(x)
-    N == 0 && return x
-    N < 0 && throw(ArgumentError("Cannot append a negative number of elements"))
+    N <= 0 && return resize!(x, n)
     append!(x, [zero.(last(x)) for _ in 1:N])
     return x
 end
 
 function __append_similar!(x::AbstractVector{<:AbstractArray{T}}, n) where {T <: Real}
     N = n - length(x)
-    N == 0 && return x
-    N < 0 && throw(ArgumentError("Cannot append a negative number of elements"))
+    N <= 0 && return resize!(x, n)
     append!(x, [zero(last(x)) for _ in 1:N])
     return x
 end
@@ -291,8 +297,10 @@ function __append_similar(x::AbstractVector{T}, n) where {T}
     return deepcopy(x)
 end
 
-function __append_similar(
-        x::AbstractVector{<:AbstractArray{T}}, n) where {T <: AbstractArray}
+function __append_similar(x::AbstractVector{<:AbstractArray{T}}, n) where {
+        T <:
+        AbstractArray,
+    }
     N = n - length(x)
     N == 0 && return x
     N < 0 && throw(ArgumentError("Cannot append a negative number of elements"))
@@ -308,44 +316,40 @@ function __append_similar(x::AbstractVector{<:AbstractArray{T}}, n) where {T <: 
     return deepcopy(x)
 end
 
-function __construct_nlproblem(cache::AscherCache{iip, T}) where {iip, T}
-    (; alg, pt) = cache
-    loss = if iip
-        @closure (res, z, p) -> @views Φ!(cache, z, res, pt)
+__construct_nlproblem(cache::AscherCache) = __construct_nlproblem(cache, cache.pt)
+
+__construct_nlproblem(cache::AscherCache, ::StandardBVProblem) = __construct_ascher_global_nlproblem(cache)
+
+function __construct_ascher_global_nlproblem(cache::AscherCache{iip, T}) where {iip, T}
+    x = vcat(reduce(vcat, cache.z), [v for interval in cache.dmz for stage in interval for v in stage])
+    nbc = if cache.pt isa TwoPointBVProblem
+        sum(length, cache.bcresid_prototype)
     else
-        @closure (z, p) -> @views Φ(cache, z, pt)
+        isnothing(cache.prob.f.bcresid_prototype) ? cache.ncomp : length(cache.bcresid_prototype)
     end
-    lz = reduce(vcat, cache.z)
-    sd = alg.jac_alg.diffmode isa AutoSparse ? SymbolicsSparsityDetection() :
-         NoSparsityDetection()
-    ad = alg.jac_alg.diffmode
-    lossₚ = (iip ? __Fix3 : Base.Fix2)(loss, cache.p)
-    jac_cache = __sparse_jacobian_cache(Val(iip), ad, sd, lossₚ, lz, lz)
-    jac_prototype = init_jacobian(jac_cache)
-    jac = if iip
-        @closure (J, u, p) -> __ascher_mpoint_jacobian!(J, u, ad, jac_cache, lossₚ, lz)
-    else
-        @closure (u, p) -> __ascher_mpoint_jacobian(jac_prototype, u, ad, jac_cache, lossₚ)
-    end
-    resid_prototype = zero(lz)
-    _nlf = NonlinearFunction{iip}(
-        loss; jac = jac, resid_prototype = resid_prototype, jac_prototype = jac_prototype)
-    nlprob::NonlinearProblem = NonlinearProblem(_nlf, lz, cache.p)
-    return nlprob
+    nres = length(x) - cache.ncomp + nbc
+    loss! = (res, x, p) -> __ascher_global_loss!(res, x, p, cache)
+    loss = isinplace(cache.prob) ? loss! : (x, p) -> (res = similar(x, nres); loss!(res, x, p); res)
+    prototype = similar(x, nres)
+    jac_prototype, jac! = __ascher_global_jacobian(cache, x, prototype, nbc, loss!)
+    jac = isinplace(cache.prob) ? jac! :
+        ((x, p) -> (J = copy(jac_prototype); jac!(J, x, p); J))
+    cost = isnothing(cache.prob.f.cost) ? ((x, p) -> 0.0) :
+        ((x, p) -> cache.prob.f.cost(__ascher_global_solution(cache, x), p))
+    return __construct_internal_problem(
+        cache.prob, cache.pt, cache.alg, loss, jac, jac_prototype,
+        prototype, zeros(eltype(x), nbc), cache.f_prototype, x, cache.p,
+        cache.ncomp, length(cache.mesh), cost
+    )
 end
 
-function __ascher_mpoint_jacobian!(J, x, diffmode, diffcache, loss, resid)
-    sparse_jacobian!(J, diffmode, diffcache, loss, resid, x)
-    return nothing
-end
-function __ascher_mpoint_jacobian(J, x, diffmode, diffcache, loss)
-    sparse_jacobian!(J, diffmode, diffcache, loss, x)
-    return J
-end
+# Use the pure global residual for ODEs as well as DAEs. The condensed
+# residual mutates its input and cache and cannot support sparse coloring.
+__construct_nlproblem(cache::AscherCache, ::TwoPointBVProblem) = __construct_ascher_global_nlproblem(cache)
 
 # rebuild a new g with new mesh
 function __append_abd!(cache::AscherCache)
-    (; zeta, ncomp, mesh, g) = cache
+    (; ncomp, mesh, g, bcresid_prototype) = cache
     (; blocks, rows, cols, lasts) = g
     T = eltype(first(blocks))
     n = length(mesh) - 1
@@ -355,18 +359,45 @@ function __append_abd!(cache::AscherCache)
     fill!(cols, ncol)
     resize!(lasts, n)
     fill!(lasts, ncomp)
-    # build integs (describing block structure of matrix)
-    let lside = 0
-        for i in 1:(n - 1)
-            lside = first(findall(x::Float64 -> x > mesh[i], zeta)) - 1
-            (lside == ncomp) && break
-            rows[i] = ncomp + lside
-        end
-    end
+    fill!(rows, ncomp + length(first(bcresid_prototype)))
     lasts[end] = ncol
     rows[end] = ncol
     resize!(blocks, n)
     for i in 1:n
         blocks[i] = zeros(T, rows[i], cols[i])
     end
+    return
+end
+
+function __ascher_global_solution(cache, x)
+    n = length(cache.mesh) - 1
+    nz = cache.ncomp * (n + 1)
+    z = reshape(view(x, 1:nz), cache.ncomp, n + 1)
+    stages = reshape(view(x, (nz + 1):length(x)), cache.ncomp + cache.ny, cache.k, n)
+    return AscherBoundarySolution(cache, z, stages)
+end
+
+function __ascher_store_global!(cache, x)
+    sol = __ascher_global_solution(cache, x)
+    for i in eachindex(cache.z)
+        @views cache.z[i] .= sol.z[:, i]
+    end
+    for i in eachindex(cache.dmz), j in 1:cache.k
+        @views cache.dmz[i][j] .= sol.stages[:, j, i]
+    end
+    return nothing
+end
+
+function __ascher_interpolation(cache)
+    metadata = (;
+        mesh = copy(cache.mesh), mesh_dt = copy(cache.mesh_dt),
+        ncomp = cache.ncomp, ny = cache.ny, k = cache.k, TU = cache.TU,
+        prob = cache.prob,
+    )
+    z = reduce(hcat, cache.z)
+    stages = reshape(
+        [v for interval in cache.dmz for stage in interval for v in stage],
+        cache.ncomp + cache.ny, cache.k, length(cache.mesh) - 1
+    )
+    return AscherInterpolation(AscherBoundarySolution(metadata, z, stages))
 end

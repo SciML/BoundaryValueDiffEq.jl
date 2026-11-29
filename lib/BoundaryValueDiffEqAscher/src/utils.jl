@@ -1,38 +1,14 @@
-function build_almost_block_diagonals(
-        zeta::Vector{T}, ncomp::I, mesh, ::Type{T}) where {T, I}
-    lside = 0
+function build_almost_block_diagonals(nleft::Integer, ncomp::Integer, mesh, ::Type{T}) where {T}
     ncol = 2 * ncomp
     n = length(mesh) - 1
     # build integs (describing block structure of matrix)
-    rows = Vector{I}(undef, n)
+    rows = fill(ncomp + nleft, n)
     cols = repeat([ncol], n)
     lasts = repeat([ncomp], n)
-    let lside = 0
-        for i in 1:(n - 1)
-            lside = first(findall(x::Float64 -> x > mesh[i], zeta)) - 1
-            rows[i] = ncomp + lside
-        end
-    end
     lasts[end] = ncol
     rows[end] = ncol
-    g = IntermediateAlmostBlockDiagonal([zeros(rows[i], cols[i]) for i in 1:n], lasts)
+    g = IntermediateAlmostBlockDiagonal([zeros(T, rows[i], cols[i]) for i in 1:n], lasts)
     return g
-end
-
-function __get_bcresid_prototype(prob::BVProblem, u)
-    return __get_bcresid_prototype(prob.problem_type, prob, u)
-end
-function __get_bcresid_prototype(::TwoPointBVProblem, prob::BVProblem, u)
-    prototype = if prob.f.bcresid_prototype !== nothing
-        prob.f.bcresid_prototype.x
-    else
-        first(prob.f.bc)(u, prob.p), last(prob.f.bc)(u, prob.p)
-    end
-    return prototype, size.(prototype)
-end
-function __get_bcresid_prototype(::StandardBVProblem, prob::BVProblem, u)
-    prototype = prob.f.bcresid_prototype !== nothing ? prob.f.bcresid_prototype : zero(u)
-    return prototype, size(prototype)
 end
 
 # Custom pivot LU factorization and substitution for simple usage and
@@ -69,11 +45,12 @@ function __factorize!(a::Matrix{T}, ipvt::Vector) where {T}
             end
         end
     end
-    ipvt[n] = n
+    return ipvt[n] = n
 end
 
-function __substitute!(
-        a::Matrix{T1}, ipvt::Vector{I}, vb::Vector{Vector{T2}}) where {T1, T2, I}
+function __substitute!(a::Matrix{T1}, ipvt::Vector{I}, vb::Vector{Vector{T2}}) where {
+        T1, T2, I,
+    }
     n = size(a, 1)
     b = reduce(vcat, vb)
     if n - 1 >= 1
@@ -91,10 +68,11 @@ function __substitute!(
         b[k] = b[k] / a[k, k]
         @views __muladd!(-b[k], a[1:(k - 1), k], b[1:(k - 1)])
     end
-    recursive_unflatten!(vb, b)
+    return recursive_unflatten!(vb, b)
 end
-function __substitute!(
-        a::Matrix{T1}, ipvt::Vector{I}, b::AbstractVector{T2}) where {T1, T2 <: Real, I}
+function __substitute!(a::Matrix{T1}, ipvt::Vector{I}, b::AbstractVector{T2}) where {
+        T1, T2 <: Real, I,
+    }
     n = size(a, 1)
     if n - 1 >= 1
         for k in 1:(n - 1)
@@ -111,10 +89,11 @@ function __substitute!(
         b[k] = b[k] / a[k, k]
         @views __muladd!(-b[k], a[1:(k - 1), k], b[1:(k - 1)])
     end
+    return
 end
 
 @inline function __muladd!(a, x, y)
-    y .= muladd.(a, x, y)
+    return y .= muladd.(a, x, y)
 end
 
 @views function recursive_flatten!(y::Vector, x::Vector{Vector{Vector{T}}}) where {T}
@@ -128,7 +107,7 @@ end
     return nothing
 end
 
-@views function recursive_flatten!(y::Vector, x::Vector{Vector{T}}) where {T}
+@views function recursive_flatten!(y::AbstractArray, x::Vector{Vector{T}}) where {T}
     i = 0
     for xᵢ in x
         copyto!(y[(i + 1):(i + length(xᵢ))], xᵢ)
@@ -137,8 +116,10 @@ end
     return nothing
 end
 
-@views function recursive_flatten!(
-        y::Vector, x::Vector{Vector{T}}) where {T <: ForwardDiff.Dual}
+@views function recursive_flatten!(y::Vector, x::Vector{Vector{T}}) where {
+        T <:
+        ForwardDiff.Dual,
+    }
     i = 0
     for xᵢ in x
         copyto!(y[(i + 1):(i + length(xᵢ))], xᵢ)
@@ -174,28 +155,12 @@ end
     return nothing
 end
 
-@inline function construct_bc_jac(prob::BVProblem, _, pt::StandardBVProblem)
-    if isinplace(prob)
-        bcjac = (df, u, p, t) -> begin
-            _du = similar(u)
-            prob.f.bc(_du, u, p, t)
-            _f = @closure (du, u) -> prob.f.bc(du, u, p, t)
-            ForwardDiff.jacobian!(df, _f, _du, u)
-            return
-        end
-    else
-        bcjac = (df, u, p, t) -> begin
-            _du = prob.f.bc(u, p, t)
-            _f = @closure (du, u) -> (du .= prob.f.bc(u, p, t))
-            ForwardDiff.jacobian!(df, _f, _du, u)
-            return
-        end
-    end
-    return bcjac
+@inline function construct_bc_jac(prob::BVProblem)
+    bcresid_prototype, _ = __get_bcresid_prototype(prob, prob.u0)
+    return construct_bc_jac(prob, bcresid_prototype, prob.problem_type)
 end
-
 @inline function construct_bc_jac(prob::BVProblem, bcresid_prototype, pt::TwoPointBVProblem)
-    if isinplace(prob)
+    return if isinplace(prob)
         bcjac = (df, u, p) -> begin
             _du = similar(u)
             La = length(first(bcresid_prototype))
@@ -203,7 +168,7 @@ end
             @views last(prob.f.bc)(_du[(La + 1):end], u, p)
             _f = function (du, u)
                 @views first(prob.f.bc)(du[1:La], u, p)
-                @views last(prob.f.bc)(du[(La + 1):end], u, p)
+                return @views last(prob.f.bc)(du[(La + 1):end], u, p)
             end
             ForwardDiff.jacobian!(df, _f, _du, u)
             return
@@ -216,7 +181,7 @@ end
             _f = function (du, u)
                 dua = first(prob.f.bc)(u, p)
                 dub = last(prob.f.bc)(u, p)
-                du .= vcat(dua, dub)
+                return du .= vcat(dua, dub)
             end
             ForwardDiff.jacobian!(df, _f, vcat(_dua, _dub), u)
             return

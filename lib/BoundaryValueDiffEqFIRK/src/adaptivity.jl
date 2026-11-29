@@ -5,10 +5,12 @@
 After we construct an interpolant, we use interp_eval to evaluate it.
 """
 @views function interp_eval!(
-        y::AbstractArray, cache::FIRKCacheExpand{iip}, t, mesh, mesh_dt) where {iip}
+        y::AbstractArray, cache::FIRKCacheExpand{iip, T, DiffCacheNeeded},
+        t, mesh, mesh_dt
+    ) where {iip, T}
     j = interval(mesh, t)
     h = mesh_dt[j]
-    lf = (length(cache.y₀) - 1) / (length(cache.y) - 1) # Cache length factor. We use a h corresponding to cache.y. Note that this assumes equidistributed mesh
+    lf = (length(cache.y₀.u) - 1) / (length(cache.y) - 1) # Cache length factor. We use a h corresponding to cache.y. Note that this assumes equidistributed mesh
     if lf > 1
         h *= lf
     end
@@ -17,7 +19,7 @@ After we construct an interpolant, we use interp_eval to evaluate it.
     (; f, M, stage, p, ITU) = cache
     (; q_coeff) = ITU
 
-    K = __similar(cache.y[1].du, M, stage)
+    K = safe_similar(cache.y[1].du, M, stage)
 
     ctr_y = (j - 1) * (stage + 1) + 1
 
@@ -48,19 +50,66 @@ After we construct an interpolant, we use interp_eval to evaluate it.
 end
 
 @views function interp_eval!(
-        y::AbstractArray, cache::FIRKCacheNested{iip, T}, t, mesh, mesh_dt) where {iip, T}
-    (; f, ITU, nest_prob, nest_tol, alg) = cache
-    (; q_coeff) = ITU
-
+        y::AbstractArray, cache::FIRKCacheExpand{iip, T, NoDiffCacheNeeded},
+        t, mesh, mesh_dt
+    ) where {iip, T}
     j = interval(mesh, t)
     h = mesh_dt[j]
-    lf = (length(cache.y₀) - 1) / (length(cache.y) - 1) # Cache length factor. We use a h corresponding to cache.y. Note that this assumes equidistributed mesh
+    lf = (length(cache.y₀.u) - 1) / (length(cache.y) - 1) # Cache length factor. We use a h corresponding to cache.y. Note that this assumes equidistributed mesh
     if lf > 1
         h *= lf
     end
     τ = (t - mesh[j])
 
-    nest_nlsolve_alg = __concrete_nonlinearsolve_algorithm(nest_prob, alg.nlsolve)
+    (; f, M, stage, p, ITU) = cache
+    (; q_coeff) = ITU
+
+    K = safe_similar(cache.y[1], M, stage)
+
+    ctr_y = (j - 1) * (stage + 1) + 1
+
+    yᵢ = cache.y[ctr_y]
+    yᵢ₊₁ = cache.y[ctr_y + stage + 1]
+
+    if iip
+        dyᵢ = similar(yᵢ)
+        dyᵢ₊₁ = similar(yᵢ₊₁)
+
+        f(dyᵢ, yᵢ, p, mesh[j])
+        f(dyᵢ₊₁, yᵢ₊₁, p, mesh[j + 1])
+    else
+        dyᵢ = f(yᵢ, p, mesh[j])
+        dyᵢ₊₁ = f(yᵢ₊₁, p, mesh[j + 1])
+    end
+
+    # Load interpolation residual
+    for jj in 1:stage
+        K[:, jj] = cache.y[ctr_y + jj]
+    end
+
+    z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, K) # Evaluate q(x) at midpoints
+    S_coeffs = get_S_coeffs(h, yᵢ, yᵢ₊₁, z₁, dyᵢ, dyᵢ₊₁, z₁′)
+
+    S_interpolate!(y, τ, S_coeffs)
+    return y
+end
+
+@views function interp_eval!(
+        y::AbstractArray, cache::FIRKCacheNested{iip, T, DiffCacheNeeded},
+        t, mesh, mesh_dt
+    ) where {iip, T}
+    (; f, ITU, nest_prob, alg) = cache
+    (; q_coeff) = ITU
+
+    j = interval(mesh, t)
+    h = mesh_dt[j]
+    lf = (length(cache.y₀.u) - 1) / (length(cache.y) - 1) # Cache length factor. We use a h corresponding to cache.y. Note that this assumes equidistributed mesh
+    if lf > 1
+        h *= lf
+    end
+    τ = (t - mesh[j])
+
+    nest_nlsolve_alg = __concrete_solve_algorithm(nest_prob, alg.nlsolve)
     nestprob_p = zeros(T, cache.M + 2)
 
     yᵢ = copy(cache.y[j].du)
@@ -82,7 +131,54 @@ end
     nestprob_p[3:end] .= yᵢ
 
     _nestprob = remake(nest_prob, p = nestprob_p)
-    nestsol = __solve(_nestprob, nest_nlsolve_alg; abstol = nest_tol)
+    nestsol = __solve(_nestprob, nest_nlsolve_alg; alg.nested_nlsolve_kwargs...)
+    K = nestsol.u
+
+    z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, K) # Evaluate q(x) at midpoints
+    S_coeffs = get_S_coeffs(h, yᵢ, yᵢ₊₁, z₁, dyᵢ, dyᵢ₊₁, z₁′)
+
+    S_interpolate!(y, τ, S_coeffs)
+    return y
+end
+
+@views function interp_eval!(
+        y::AbstractArray, cache::FIRKCacheNested{iip, T, NoDiffCacheNeeded},
+        t, mesh, mesh_dt
+    ) where {iip, T}
+    (; f, ITU, nest_prob, alg) = cache
+    (; q_coeff) = ITU
+
+    j = interval(mesh, t)
+    h = mesh_dt[j]
+    lf = (length(cache.y₀.u) - 1) / (length(cache.y) - 1) # Cache length factor. We use a h corresponding to cache.y. Note that this assumes equidistributed mesh
+    if lf > 1
+        h *= lf
+    end
+    τ = (t - mesh[j])
+
+    nest_nlsolve_alg = __concrete_solve_algorithm(nest_prob, alg.nlsolve)
+    nestprob_p = zeros(T, cache.M + 2)
+
+    yᵢ = copy(cache.y[j])
+    yᵢ₊₁ = copy(cache.y[j + 1])
+
+    if iip
+        dyᵢ = similar(yᵢ)
+        dyᵢ₊₁ = similar(yᵢ₊₁)
+
+        f(dyᵢ, yᵢ, cache.p, mesh[j])
+        f(dyᵢ₊₁, yᵢ₊₁, cache.p, mesh[j + 1])
+    else
+        dyᵢ = f(yᵢ, cache.p, mesh[j])
+        dyᵢ₊₁ = f(yᵢ₊₁, cache.p, mesh[j + 1])
+    end
+
+    nestprob_p[1] = mesh[j]
+    nestprob_p[2] = mesh_dt[j]
+    nestprob_p[3:end] .= yᵢ
+
+    _nestprob = remake(nest_prob, p = nestprob_p)
+    nestsol = __solve(_nestprob, nest_nlsolve_alg; alg.nested_nlsolve_kwargs...)
     K = nestsol.u
 
     z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, K) # Evaluate q(x) at midpoints
@@ -93,17 +189,21 @@ end
 end
 
 function get_S_coeffs(h, yᵢ, yᵢ₊₁, dyᵢ, dyᵢ₊₁, ymid, dymid)
-    vals = vcat(yᵢ, yᵢ₊₁, dyᵢ, dyᵢ₊₁, ymid, dymid)
     M = length(yᵢ)
-    A = s_constraints(M, h)
-    coeffs = reshape(A \ vals, 6, M)'
+    A = s_constraints_block(h)
+    coeffs = similar(yᵢ, M, 6)
+    for k in 1:M
+        bk = SVector(yᵢ[k], yᵢ₊₁[k], dyᵢ[k], dyᵢ₊₁[k], ymid[k], dymid[k])
+        xk = A \ bk
+        @view(coeffs[k, :]) .= xk
+    end
     return coeffs
 end
 
 # S forward Interpolation
 function S_interpolate!(y::AbstractArray, t, coeffs)
     ts = [t^(i - 1) for i in axes(coeffs, 2)]
-    y .= coeffs * ts
+    return y .= coeffs * ts
 end
 
 function dS_interpolate!(dy::AbstractArray, t, S_coeffs)
@@ -111,44 +211,30 @@ function dS_interpolate!(dy::AbstractArray, t, S_coeffs)
     for i in 2:size(S_coeffs, 2)
         ts[i] = (i - 1) * t^(i - 2)
     end
-    dy .= S_coeffs * ts
+    return dy .= S_coeffs * ts
 end
 
 """
-    s_constraints(M, h)
+    s_constraints_block(h)
 
-Form the quartic interpolation constraint matrix, see bvp5c paper.
-"""
-function s_constraints(M, h)
-    t = vec(repeat([0.0, 1.0 * h, 0.5 * h, 0.0, 1.0 * h, 0.5 * h], 1, M))
-    A = zeros(6 * M, 6 * M)
-    for i in 1:6
-        row_start = (i - 1) * M + 1
-        for k in 0:(M - 1)
-            for j in 1:6
-                A[row_start + k, j + k * 6] = t[i + k * 6]^(j - 1)
-            end
-        end
-    end
-    for i in 4:6
-        row_start = (i - 1) * M + 1
-        for k in 0:(M - 1)
-            for j in 1:6
-                A[row_start + k, j + k * 6] = j == 1.0 ? 0.0 :
-                                              (j - 1) * t[i + k * 6]^(j - 2)
-            end
-        end
-    end
-    return A
-end
+Form the 6×6 quintic interpolation constraint block as an SMatrix.
+The full `6M × 6M` constraint matrix is block-diagonal with `M` identical copies
+of this block. See bvp5c paper.
 
+Rows correspond to: value at t=0, value at t=h, value at t=h/2,
+                     derivative at t=0, derivative at t=h, derivative at t=h/2.
+Columns correspond to polynomial coefficients c₁..c₆ of p(t) = Σ cⱼ tʲ⁻¹.
 """
-    interval(mesh, t)
-
-Find the interval that `t` belongs to in `mesh`. Assumes that `mesh` is sorted.
-"""
-function interval(mesh, t)
-    return clamp(searchsortedfirst(mesh, t) - 1, 1, length(mesh) - 1)
+function s_constraints_block(h)
+    t1, t2, t3 = zero(h), h, h / 2
+    return SMatrix{6, 6}(
+        one(h), one(h), one(h), zero(h), zero(h), zero(h),
+        t1, t2, t3, one(h), one(h), one(h),
+        t1^2, t2^2, t3^2, 2 * t1, 2 * t2, 2 * t3,
+        t1^3, t2^3, t3^3, 3 * t1^2, 3 * t2^2, 3 * t3^2,
+        t1^4, t2^4, t3^4, 4 * t1^3, 4 * t2^3, 4 * t3^3,
+        t1^5, t2^5, t3^5, 5 * t1^4, 5 * t2^4, 5 * t3^4,
+    )
 end
 
 """
@@ -157,10 +243,13 @@ end
 
 Generate new mesh based on the defect.
 """
-@views function mesh_selector!(cache::Union{
-        FIRKCacheExpand{iip, T}, FIRKCacheNested{iip, T}}) where {iip, T}
+@views function mesh_selector!(
+        cache::Union{
+            FIRKCacheExpand{iip, T}, FIRKCacheNested{iip, T},
+        }
+    ) where {iip, T}
     (; order, defect, mesh, mesh_dt) = cache
-    (abstol, _, _), kwargs = __split_mirk_kwargs(; cache.kwargs...)
+    (abstol, _, _, _), _ = __split_kwargs(; cache.kwargs...)
     N = length(mesh)
 
     safety_factor = T(1.3)
@@ -171,7 +260,7 @@ Generate new mesh based on the defect.
 
     info = ReturnCode.Success
 
-    ŝ = [maximum(abs, d) for d in defect]  # Broadcasting breaks GPU Compilation
+    ŝ = [maximum(abs, d) for d in defect.u]  # Broadcasting breaks GPU Compilation
     ŝ .= (ŝ ./ abstol) .^ (T(1) / (order + 1))
     r₁ = maximum(ŝ)
     r₂ = sum(ŝ)
@@ -182,9 +271,10 @@ Generate new mesh based on the defect.
     n_ = T(0.1) * n
     n_predict = ifelse(abs((n_predict - n)) < n_, round(Int, n + n_), n_predict)
 
-    if r₁ ≤ ρ * r₂
+    if r₁ ≤ ρ * r₃
         Nsub_star = 2 * (N - 1)
-        if Nsub_star > cache.alg.max_num_subintervals # Need to determine the too large threshold
+        # Need to determine the too large threshold
+        if Nsub_star > cache.alg.max_num_subintervals
             info = ReturnCode.Failure
             meshₒ = mesh
             mesh_dt₀ = mesh_dt
@@ -216,16 +306,18 @@ end
 
 Generate a new mesh based on the `ŝ`.
 """
-function redistribute!(cache::Union{FIRKCacheExpand{iip, T}, FIRKCacheNested{iip, T}},
-        Nsub_star, ŝ, mesh, mesh_dt) where {iip, T}
-    N = length(mesh)
+function redistribute!(
+        cache::Union{FIRKCacheExpand{iip, T}, FIRKCacheNested{iip, T}},
+        Nsub_star, ŝ, mesh, mesh_dt
+    ) where {iip, T}
+    N = length(mesh) - 1
     ζ = sum(ŝ .* mesh_dt) / Nsub_star
     k, i = 1, 0
-    append!(cache.mesh, Nsub_star + 1 - N)
+    resize!(cache.mesh, Nsub_star + 1)
     cache.mesh[1] = mesh[1]
     t = mesh[1]
     integral = T(0)
-    while k ≤ N - 1
+    while k ≤ N
         next_piece = ŝ[k] * (mesh[k + 1] - t)
         _int_next = integral + next_piece
         if _int_next > ζ
@@ -240,7 +332,7 @@ function redistribute!(cache::Union{FIRKCacheExpand{iip, T}, FIRKCacheNested{iip
         end
     end
     cache.mesh[end] = mesh[end]
-    append!(cache.mesh_dt, Nsub_star - N)
+    resize!(cache.mesh_dt, Nsub_star)
     diff!(cache.mesh_dt, cache.mesh)
     return cache
 end
@@ -269,7 +361,7 @@ function half_mesh!(mesh::Vector{T}, mesh_dt::Vector{T}) where {T}
     return mesh, mesh_dt
 end
 function half_mesh!(cache::Union{FIRKCacheNested, FIRKCacheExpand})
-    half_mesh!(cache.mesh, cache.mesh_dt)
+    return half_mesh!(cache.mesh, cache.mesh_dt)
 end
 
 """
@@ -280,7 +372,11 @@ defect_estimate use the discrete solution approximation Y, plus stages of
 the RK method in 'k_discrete', plus some new stages in 'k_interp' to construct
 an interpolant
 """
-@views function defect_estimate!(cache::FIRKCacheExpand{iip, T}) where {iip, T}
+@views function defect_estimate!(
+        cache::FIRKCacheExpand{
+            iip, T, DiffCacheNeeded,
+        }
+    ) where {iip, T}
     (; f, M, stage, mesh, mesh_dt, defect, ITU) = cache
     (; q_coeff, τ_star) = ITU
 
@@ -303,6 +399,7 @@ an interpolant
         else
             yᵢ₁ = f(z₁, cache.p, mesh[i] + τ_star * h)
         end
+        __apply_mass_matrix!(z₁′, cache.mass_matrix)
         yᵢ₁ .= (z₁′ .- yᵢ₁) ./ (abs.(yᵢ₁) .+ T(1))
         est₁ = maximum(abs, yᵢ₁)
 
@@ -313,6 +410,7 @@ an interpolant
         else
             yᵢ₂ = f(z₂, cache.p, mesh[i] + (T(1) - τ_star) * h)
         end
+        __apply_mass_matrix!(z₂′, cache.mass_matrix)
         yᵢ₂ .= (z₂′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
         est₂ = maximum(abs, yᵢ₂)
 
@@ -323,11 +421,64 @@ an interpolant
     return maximum(Base.Fix1(maximum, abs), defect)
 end
 
-@views function defect_estimate!(cache::FIRKCacheNested{iip, T}) where {iip, T}
-    (; f, mesh, mesh_dt, defect, ITU, nest_prob, nest_tol) = cache
+@views function defect_estimate!(
+        cache::FIRKCacheExpand{
+            iip, T, NoDiffCacheNeeded,
+        }
+    ) where {iip, T}
+    (; f, M, stage, mesh, mesh_dt, defect, ITU) = cache
     (; q_coeff, τ_star) = ITU
 
-    nlsolve_alg = __concrete_nonlinearsolve_algorithm(nest_prob, cache.alg.nlsolve)
+    ctr = 1
+    K = zeros(eltype(cache.y[1]), M, stage)
+    for i in 1:(length(mesh) - 1)
+        h = mesh_dt[i]
+
+        # Load interpolation residual
+        for j in 1:stage
+            K[:, j] = cache.y[ctr + j]
+        end
+
+        # Defect estimate from q(x) at y_i + τ* * h
+        yᵢ₁ = copy(cache.y[ctr])
+        yᵢ₂ = copy(yᵢ₁)
+        z₁, z₁′ = eval_q(yᵢ₁, τ_star, h, q_coeff, K)
+        if iip
+            f(yᵢ₁, z₁, cache.p, mesh[i] + τ_star * h)
+        else
+            yᵢ₁ = f(z₁, cache.p, mesh[i] + τ_star * h)
+        end
+        __apply_mass_matrix!(z₁′, cache.mass_matrix)
+        yᵢ₁ .= (z₁′ .- yᵢ₁) ./ (abs.(yᵢ₁) .+ T(1))
+        est₁ = maximum(abs, yᵢ₁)
+
+        z₂, z₂′ = eval_q(yᵢ₂, (T(1) - τ_star), h, q_coeff, K)
+        # Defect estimate from q(x) at y_i + (1-τ*) * h
+        if iip
+            f(yᵢ₂, z₂, cache.p, mesh[i] + (T(1) - τ_star) * h)
+        else
+            yᵢ₂ = f(z₂, cache.p, mesh[i] + (T(1) - τ_star) * h)
+        end
+        __apply_mass_matrix!(z₂′, cache.mass_matrix)
+        yᵢ₂ .= (z₂′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
+        est₂ = maximum(abs, yᵢ₂)
+
+        defect.u[i] .= est₁ > est₂ ? yᵢ₁ : yᵢ₂
+        ctr += stage + 1 # Advance one step
+    end
+
+    return maximum(Base.Fix1(maximum, abs), defect)
+end
+
+@views function defect_estimate!(
+        cache::FIRKCacheNested{
+            iip, T, DiffCacheNeeded,
+        }
+    ) where {iip, T}
+    (; f, mesh, mesh_dt, defect, ITU, nest_prob, alg) = cache
+    (; q_coeff, τ_star) = ITU
+
+    nlsolve_alg = __concrete_solve_algorithm(nest_prob, cache.alg.nlsolve)
     nestprob_p = zeros(T, cache.M + 2)
 
     for i in 1:(length(mesh) - 1)
@@ -337,7 +488,7 @@ end
 
         K = copy(cache.k_discrete[i].du)
 
-        if minimum(abs.(K)) < 1e-2
+        if minimum(abs.(K)) < 1.0e-2
             K = fill(one(eltype(K)), size(K))
         end
 
@@ -346,7 +497,7 @@ end
         nestprob_p[3:end] .= yᵢ₁
 
         _nestprob = remake(nest_prob, p = nestprob_p)
-        nest_sol = __solve(_nestprob, nlsolve_alg; abstol = nest_tol)
+        nest_sol = __solve(_nestprob, nlsolve_alg; alg.nested_nlsolve_kwargs...)
 
         # Defect estimate from q(x) at y_i + τ* * h
         z₁, z₁′ = eval_q(yᵢ₁, τ_star, h, q_coeff, nest_sol.u)
@@ -355,6 +506,7 @@ end
         else
             yᵢ₁ = f(z₁, cache.p, mesh[i] + τ_star * h)
         end
+        __apply_mass_matrix!(z₁′, cache.mass_matrix)
         yᵢ₁ .= (z₁′ .- yᵢ₁) ./ (abs.(yᵢ₁) .+ T(1))
         est₁ = maximum(abs, yᵢ₁)
 
@@ -365,6 +517,64 @@ end
         else
             yᵢ₂ = f(z₂, cache.p, mesh[i] + (T(1) - τ_star) * h)
         end
+        __apply_mass_matrix!(z₂′, cache.mass_matrix)
+        yᵢ₂ .= (z₂′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
+        est₂ = maximum(abs, yᵢ₂)
+
+        defect.u[i] .= est₁ > est₂ ? yᵢ₁ : yᵢ₂
+    end
+
+    return maximum(Base.Fix1(maximum, abs), defect)
+end
+
+@views function defect_estimate!(
+        cache::FIRKCacheNested{
+            iip, T, NoDiffCacheNeeded,
+        }
+    ) where {iip, T}
+    (; f, mesh, mesh_dt, defect, ITU, nest_prob, alg) = cache
+    (; q_coeff, τ_star) = ITU
+
+    nlsolve_alg = __concrete_solve_algorithm(nest_prob, cache.alg.nlsolve)
+    nestprob_p = zeros(T, cache.M + 2)
+
+    for i in 1:(length(mesh) - 1)
+        h = mesh_dt[i]
+        yᵢ₁ = copy(cache.y[i])
+        yᵢ₂ = copy(yᵢ₁)
+
+        K = copy(cache.k_discrete[i])
+
+        if minimum(abs.(K)) < 1.0e-2
+            K = fill(one(eltype(K)), size(K))
+        end
+
+        nestprob_p[1] = mesh[i]
+        nestprob_p[2] = mesh_dt[i]
+        nestprob_p[3:end] .= yᵢ₁
+
+        _nestprob = remake(nest_prob, p = nestprob_p)
+        nest_sol = __solve(_nestprob, nlsolve_alg; alg.nested_nlsolve_kwargs...)
+
+        # Defect estimate from q(x) at y_i + τ* * h
+        z₁, z₁′ = eval_q(yᵢ₁, τ_star, h, q_coeff, nest_sol.u)
+        if iip
+            f(yᵢ₁, z₁, cache.p, mesh[i] + τ_star * h)
+        else
+            yᵢ₁ = f(z₁, cache.p, mesh[i] + τ_star * h)
+        end
+        __apply_mass_matrix!(z₁′, cache.mass_matrix)
+        yᵢ₁ .= (z₁′ .- yᵢ₁) ./ (abs.(yᵢ₁) .+ T(1))
+        est₁ = maximum(abs, yᵢ₁)
+
+        # Defect estimate from q(x) at y_i + (1-τ*) * h
+        z₂, z₂′ = eval_q(yᵢ₂, (T(1) - τ_star), h, q_coeff, nest_sol.u)
+        if iip
+            f(yᵢ₂, z₂, cache.p, mesh[i] + (T(1) - τ_star) * h)
+        else
+            yᵢ₂ = f(z₂, cache.p, mesh[i] + (T(1) - τ_star) * h)
+        end
+        __apply_mass_matrix!(z₂′, cache.mass_matrix)
         yᵢ₂ .= (z₂′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
         est₂ = maximum(abs, yᵢ₂)
 
