@@ -8,6 +8,8 @@ using Test
 using BVPInterface
 using ODEInterface
 
+@test Base.get_extension(BoundaryValueDiffEq, :BoundaryValueDiffEqBVPInterfaceExt) !== nothing
+
 include("reexports.jl")
 
 run_qa(
@@ -43,6 +45,7 @@ run_qa(
                 :OPT_RHS_CALLMODE,
                 :OPT_RTOL,
                 :OPT_SINGULARTERM,
+                :OPT_SUBINTERVALS,
                 :OPT_SOLMETHOD,
                 :OptionsODE,
                 :RHS_CALL_INSITU,
@@ -54,6 +57,7 @@ run_qa(
                 :colnew,
                 :colsys,
                 :evalSolution,
+                :getSolutionGrid,
             ),
         ),
     ),

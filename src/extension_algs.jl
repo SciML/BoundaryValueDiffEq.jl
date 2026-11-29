@@ -229,7 +229,7 @@ function COLNEW(;
 end
 
 """
-    COLSYS(; bvpclass = 1, collocationpts = 7, diagnostic_output = 1,
+    COLSYS(; bvpclass = 1, collocationpts = 4, diagnostic_output = 1,
         max_num_subintervals = 4000, bc_func = nothing, dbc_func = nothing,
         zeta = nothing)
     COLSYS(bvpclass::Int, collocationpts::Int, diagnostic_output::Int,
@@ -246,8 +246,8 @@ end
       + `3`: fail-early: return immediately upon: a) two successive non-convergences.
         b) after obtaining an error estimate for the first time.
 
-  - `collocationpts`: Number of collocation points per subinterval. Require
-    orders[i] ≤ k ≤ 7, default as 7
+  - `collocationpts`: Number of collocation points per subinterval, from 1 to 7.
+    The default is 4 for first-order systems.
   - `diagnostic_output`: Diagnostic output for COLSYS, default as no printout, available
     choices:
 
@@ -260,14 +260,17 @@ end
   - `zeta`: Boundary condition times in ascending order for multipoint problems. Each
     position corresponds to the same index in `bc_func` and `dbc_func`.
 
-A Fortran77 code solves a multi-points boundary value problems for a mixed order system of
-ODEs. It incorporates a new basis representation replacing b-splines, and improvements for
-the linear and nonlinear algebraic equation solvers.
+Wraps the Fortran COLSYS solver, which uses B-spline collocation. This wrapper
+accepts first-order systems with vector-valued states and passes vectors to the callbacks.
 
 For multipoint problems, supply `bc_func`, `dbc_func`, and `zeta`. A callable
 initial guess takes `(p, t)`. Sampled initial guesses are interpolated linearly.
-Supply a positive `dt` when the initial guess provides no mesh. COLSYS does not
-support the `maxiters` solve keyword.
+A positive `dt` sets the initial native mesh spacing and is required when the
+initial guess provides no mesh. COLSYS can adapt the mesh during the solve.
+By default the solution saves the final native mesh. Supply `saveat` as a positive
+interval or sorted times to control the saved samples separately. `sol(t)` uses
+the native collocation polynomial for state values. COLSYS does not support the
+`maxiters` solve keyword or interpolation derivatives.
 
 !!! note
 
@@ -298,7 +301,7 @@ struct COLSYS <: AbstractBoundaryValueDiffEqAlgorithm
 end
 
 function COLSYS(;
-        bvpclass::Int = 1, collocationpts::Int = 7, diagnostic_output::Int = 1,
+        bvpclass::Int = 1, collocationpts::Int = 4, diagnostic_output::Int = 1,
         max_num_subintervals::Int = 4000, bc_func::Union{Function, Nothing} = nothing,
         dbc_func::Union{Function, Nothing} = nothing,
         zeta::Union{AbstractVector, Nothing} = nothing

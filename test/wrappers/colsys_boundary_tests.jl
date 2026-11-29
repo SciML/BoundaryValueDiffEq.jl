@@ -72,9 +72,8 @@ end
         return nothing
     end
 
-    # In nonlinear mode the native solver exercises the guess callback. For
-    # this fixture it converges with four collocation points.
-    guess_algorithm = COLSYS(; collocationpts = 4)
+    # Nonlinear mode exercises the native guess callback.
+    guess_algorithm = COLSYS()
     @testset "Callable guess" begin
         guess_times = Float64[]
         function guess(p, t)
@@ -152,16 +151,10 @@ end
         @test sol(0.37) ≈ [1.74, 2.0] atol = 1.0e-9
     end
 
-    function curved_rhs!(du, u, p, t)
-        du[1] = 2t
-        return nothing
-    end
-    left!(resid, u, p) = (resid[1] = u[1])
-    empty_bc!(resid, u, p) = nothing
-    curved = TwoPointBVProblem(
-        curved_rhs!, (left!, empty_bc!), [[0.0]], tspan;
-        bcresid_prototype = (zeros(1), Float64[])
-    )
+    curved_rhs(u, p, t) = [2t]
+    curved_left(u, p) = [u[1]]
+    empty_bc(u, p) = Float64[]
+    curved = TwoPointBVProblem(curved_rhs, (curved_left, empty_bc), [[0.0]], tspan; nlls = false)
 
     @testset "Off-grid collocation interpolation" begin
         sol = solve(curved, COLSYS(; bvpclass = 0); reltol = 1.0e-10, saveat = [0.0, 1.0])
@@ -222,11 +215,8 @@ end
         @test_throws ArgumentError solve(curved, COLSYS(; max_num_subintervals = 6); dt = 0.125)
 
         # A constant, nonzero boundary residual gives a singular native system.
-        singular_bc!(resid, u, p) = (resid[1] = 1.0)
-        singular = TwoPointBVProblem(
-            curved_rhs!, (singular_bc!, empty_bc!), [0.0], tspan;
-            bcresid_prototype = (zeros(1), Float64[])
-        )
+        singular_bc(u, p) = [1.0]
+        singular = TwoPointBVProblem(curved_rhs, (singular_bc, empty_bc), [0.0], tspan)
         sol = solve(singular, COLSYS(; bvpclass = 0); dt = 0.25, verbose = false)
         @test !successful_retcode(sol)
         @test sol.original[2] == 0
