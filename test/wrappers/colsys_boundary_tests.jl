@@ -135,3 +135,102 @@ end
         end
     end
 end
+
+@testset "COLSYS native solution and mesh" begin
+    tspan = (0.0, 1.0)
+
+    @testset "Default collocation" begin
+        rhs(u, p, t) = [u[2], zero(u[2])]
+        left(u, p) = [u[2] - 2]
+        right(u, p) = [u[1] - 3]
+        guess(p, t) = [1 + 2t, 2]
+        prob = TwoPointBVProblem(rhs, (left, right), guess, tspan; nlls = false)
+        alg = COLSYS()
+        sol = solve(prob, alg; dt = 0.3)
+        @test alg.collocationpts == 4
+        @test successful_retcode(sol)
+        @test sol(0.37) ≈ [1.74, 2.0] atol = 1.0e-9
+    end
+
+    function curved_rhs!(du, u, p, t)
+        du[1] = 2t
+        return nothing
+    end
+    left!(resid, u, p) = (resid[1] = u[1])
+    empty_bc!(resid, u, p) = nothing
+    curved = TwoPointBVProblem(
+        curved_rhs!, (left!, empty_bc!), [[0.0]], tspan;
+        bcresid_prototype = (zeros(1), Float64[])
+    )
+
+    @testset "Off-grid collocation interpolation" begin
+        sol = solve(curved, COLSYS(; bvpclass = 0); reltol = 1.0e-10, saveat = [0.0, 1.0])
+        @test successful_retcode(sol)
+        @test sol.t == [0.0, 1.0]
+        @test sol(0.5) ≈ [0.25] atol = 1.0e-9
+        @test sol(0.3; idxs = 1) ≈ 0.09 atol = 1.0e-9
+        @test sol([0.3, 0.7]; idxs = 1).u ≈ [0.09, 0.49] atol = 1.0e-9
+        out = zeros(1)
+        sol(out, 0.5)
+        @test out ≈ [0.25] atol = 1.0e-9
+    end
+
+    @testset "Native initial mesh and output sampling" begin
+        alg = COLSYS(; bvpclass = 0)
+        coarse = solve(curved, alg; dt = 0.6, saveat = [0.0, 1.0])
+        fine = solve(curved, alg; dt = 0.125, saveat = [0.0, 1.0])
+        @test successful_retcode(coarse)
+        @test successful_retcode(fine)
+        @test coarse.t == fine.t == [0.0, 1.0]
+        @test fine.original[3]["no_subintervals"] > coarse.original[3]["no_subintervals"]
+    end
+
+    @testset "Matrix state validation" begin
+        function rhs!(du::AbstractMatrix, u::AbstractMatrix, p, t)
+            du[1] = u[2]
+            du[2] = 0
+            return nothing
+        end
+        left!(resid, u::AbstractMatrix, p) = (resid[1] = u[2] - 2)
+        right!(resid, u::AbstractMatrix, p) = (resid[1] = u[1] - 3)
+        prob = TwoPointBVProblem(
+            rhs!, (left!, right!), reshape([1.0, 2.0], 1, 2), tspan;
+            bcresid_prototype = (zeros(1), zeros(1))
+        )
+        @test_throws ArgumentError solve(prob, COLSYS(; bvpclass = 0); dt = 0.25)
+    end
+
+    @testset "Capacity and unusable native workspace" begin
+        calls = Ref(0)
+        function rhs!(du, u, p, t)
+            calls[] += 1
+            fill!(du, 0.0)
+            return nothing
+        end
+        fakebc!(resid, sol, p, t) = nothing
+        prob = BVProblem(rhs!, fakebc!, zeros(7), tspan)
+        zeta = collect(0.125:0.125:0.875)
+        bc(i, u, resid) = (resid[1] = u[i])
+        function dbc(i, u, row)
+            fill!(row, 0.0)
+            row[i] = 1.0
+            return nothing
+        end
+        alg = COLSYS(; bvpclass = 0, max_num_subintervals = 6, zeta, bc_func = bc, dbc_func = dbc)
+        @test_throws ArgumentError solve(prob, alg; dt = 0.5)
+        @test calls[] == 0
+        @test_throws ArgumentError solve(curved, COLSYS(; max_num_subintervals = 6); dt = 0.125)
+
+        # A constant, nonzero boundary residual gives a singular native system.
+        singular_bc!(resid, u, p) = (resid[1] = 1.0)
+        singular = TwoPointBVProblem(
+            curved_rhs!, (singular_bc!, empty_bc!), [0.0], tspan;
+            bcresid_prototype = (zeros(1), Float64[])
+        )
+        sol = solve(singular, COLSYS(; bvpclass = 0); dt = 0.25, verbose = false)
+        @test !successful_retcode(sol)
+        @test sol.original[2] == 0
+        @test isempty(sol.t) && isempty(sol.u)
+        @test_throws ArgumentError sol(0.5)
+    end
+end
