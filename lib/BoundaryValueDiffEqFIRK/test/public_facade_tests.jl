@@ -1,3 +1,5 @@
+using BoundaryValueDiffEqFIRK: RadauIIa5
+using SciMLBase: ODEProblem, TwoPointBVProblem, build_solution, init
 using Test
 
 module DocumentedFIRKWorkflow
@@ -74,4 +76,24 @@ end
     @test isapprox(sol(1.0)[1], 0.0; atol = 1.0e-6)
     @test isapprox(two_point_sol(0.0)[1], 1.0; atol = 1.0e-6)
     @test isapprox(two_point_sol(1.0)[1], 0.0; atol = 1.0e-6)
+end
+
+@testset "Parameter tuning with an ODESolution guess mesh" begin
+    tspan = (0.0, 1.0)
+    f!(du, u, p, t) = (du[1] = p[1])
+    bca!(res, u, p) = (res[1] = u[1] - 1)
+    bcb!(res, u, p) = (res[1] = u[1] - 3)
+    p = [1.0]
+    ode = ODEProblem(f!, [1.0], tspan, p)
+    ts = [0.0, 0.25, 0.25, 0.5, 1.0]
+    guess = build_solution(ode, nothing, ts, [[1 + t] for t in ts])
+    bvp = TwoPointBVProblem(
+        f!, (bca!, bcb!), guess, tspan, p;
+        bcresid_prototype = (zeros(1), zeros(1)), tune_parameters = true
+    )
+
+    @testset "nested_nlsolve = $nested" for nested in (true, false)
+        alg = RadauIIa5(; nested_nlsolve = nested)
+        @test_throws ArgumentError("The ODESolution initial guess must have at least two strictly increasing saved times.") init(bvp, alg)
+    end
 end

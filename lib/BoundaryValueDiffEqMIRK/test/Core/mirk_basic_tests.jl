@@ -568,7 +568,7 @@ end
     end
 end
 
-@testset "Parameter tuning requires both endpoints in the ODESolution guess" begin
+@testset "Parameter tuning with an ODESolution guess mesh" begin
     tspan = (0.0, 1.0)
     f!(du, u, p, t) = (du[1] = p[1])
     bca!(res, u, p) = (res[1] = u[1] - 1)
@@ -584,6 +584,22 @@ end
         )
         @test_throws ArgumentError("The ODESolution initial guess must include both endpoints of `prob.tspan`.") solve(bvp, MIRK4())
     end
+
+    ts = [0.0, 0.0, 0.25, 0.5, 1.0]
+    guess = SciMLBase.build_solution(ode, nothing, ts, [[1 + t] for t in ts])
+    bvp = TwoPointBVProblem(
+        f!, (bca!, bcb!), guess, tspan, p;
+        bcresid_prototype = (zeros(1), zeros(1)), tune_parameters = true
+    )
+    @test_throws ArgumentError("The ODESolution initial guess must have at least two strictly increasing saved times.") solve(bvp, MIRK4())
+
+    ts = [0.0, 0.25, 0.5, 1.0]
+    guess = SciMLBase.build_solution(ode, nothing, ts, [[1 + t] for t in ts])
+    sol = solve(remake(bvp; u0 = guess), MIRK4())
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.prob.p ≈ [2.0]
+    @test sol(0.0)[1] ≈ 1.0
+    @test sol(0.0, Val{1})[1] ≈ 2.0
 end
 
 @testset "Test unknown parameters estimation with SciMLStructures" begin

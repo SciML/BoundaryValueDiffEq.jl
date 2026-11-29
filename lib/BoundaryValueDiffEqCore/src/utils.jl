@@ -387,6 +387,9 @@ function __extract_problem_details(
         if isempty(_t) || (first(_t), last(_t)) != prob.tspan
             throw(ArgumentError("The ODESolution initial guess must include both endpoints of `prob.tspan`."))
         end
+        if length(_t) < 2 || !all(i -> _t[i - 1] < _t[i], 2:length(_t))
+            throw(ArgumentError("The ODESolution initial guess must have at least two strictly increasing saved times."))
+        end
         vcat(first(u0.u), __tunable_part(prob.p))
     else
         first(u0.u)

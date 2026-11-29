@@ -53,3 +53,8 @@ There are several ways of providing initial guess in `BVProblem`/`TwoPointBVProb
  3. `DiffEqArray` from RecursiveArrayTools.jl.
  4. Function handle of the form `f(p, t)` for specifying initial guess on time span.
  5. `AbstractArray` represent only the possible initial condition.
+
+When tuning parameters with MIRK or FIRK, an `ODESolution` initial guess
+must have at least two strictly increasing saved times, with the first and
+last matching the endpoints of the BVP's `tspan`. An invalid saved mesh,
+including one with repeated times, raises an `ArgumentError`.
