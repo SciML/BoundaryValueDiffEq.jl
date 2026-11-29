@@ -296,11 +296,6 @@ function __endpoint_derivative(cache::MIRKCache{iip}, u, time) where {iip}
     rhs = @closure x -> __evaluate_endpoint_rhs(f, x, p, time, inplace)
     rhs_backend = get_dense_ad(nonbc_diffmode)
     bc_backend = get_dense_ad(bc_diffmode)
-    finite_diff = rhs_backend isa Union{AutoFiniteDiff, ADTypes.AutoFiniteDifferences}
-    if rhs_backend === nothing || (rhs_backend === bc_backend && !finite_diff)
-        return rhs(u)
-    end
-
     if bc_diffmode isa AutoSparse
         detector = ADTypes.sparsity_detector(bc_diffmode)
         if detector isa TracerSparsityDetector && eltype(u) === jacobian_eltype(u, detector)
@@ -314,17 +309,25 @@ function __endpoint_derivative(cache::MIRKCache{iip}, u, time) where {iip}
             end
         end
     end
+
+    finite_diff = rhs_backend isa Union{AutoFiniteDiff, ADTypes.AutoFiniteDifferences}
+    if rhs_backend === nothing || (rhs_backend === bc_backend && !finite_diff)
+        return rhs(u)
+    end
     return DI.DifferentiateWith(rhs, rhs_backend)(u)
 end
 
 function __evaluate_endpoint_rhs(f::F, u, p, time, ::Val{true}) where {F}
     du = similar(u)
-    f(du, u, p, time)
+    # The in-place collocation RHS receives a view of one stage column.
+    f(view(reshape(du, :, 1), :, 1), u, p, time)
     return du
 end
 
 function __evaluate_endpoint_rhs(f::F, u, p, time, ::Val{false}) where {F}
-    return copy(vec(f(u, p, time)))
+    du = similar(u)
+    du .= f(u, p, time)
+    return du
 end
 
 function __interp_derivative(s::EvalSol{<:MIRKCache}, tval::Number)
