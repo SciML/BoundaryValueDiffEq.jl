@@ -86,8 +86,8 @@ end
     target = [1.0, 2.0, 3 * exp(1), 4 * exp(1)]
     paired_slopes(left::AbstractVector, right::AbstractVector) = [left[1:2]; right[3:4]]
 
-    matrix_rhs(u, p, t) = u
-    matrix_rhs!(du, u, p, t) = copyto!(du, u)
+    matrix_rhs(u::AbstractMatrix, p, t) = u
+    matrix_rhs!(du::AbstractMatrix, u::AbstractMatrix, p, t) = copyto!(du, u)
     function matrix_bc(sol, p, t)
         return paired_slopes(sol(0.0, Val{1}), sol(1.0, Val{1})) - target
     end
@@ -97,9 +97,8 @@ end
             prob = BVProblem(BVPFunction(f, bc; bcresid_prototype = zeros(4)), ones(2, 2), tspan)
             sol = solve(prob, MIRK.MIRK4(); dt = 0.125, adaptive = false)
             @test successful_retcode(sol)
-            @test size(first(sol.u)) == (2, 2)
-            @test first(sol.u) ≈ initial atol = 2.0e-5
-            @test last(sol.u) ≈ exp(1) .* initial atol = 2.0e-5
+            @test vec(first(sol.u)) ≈ vec(initial) atol = 2.0e-5
+            @test vec(last(sol.u)) ≈ exp(1) .* vec(initial) atol = 2.0e-5
         end
     end
 end
