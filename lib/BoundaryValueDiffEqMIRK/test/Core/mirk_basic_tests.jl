@@ -114,13 +114,16 @@ end
     optimize = IpoptOptimizer(; hessian_approximation = "exact")
 
     @testset "Hessian detector on the collocation backend" begin
-        boundary!(resid, u, p, t) = (resid[1] = u(0.0)[1] - 1.5)
+        function boundary!(resid, u, p, t)
+            resid .= u(0.0) .- (1.5, 2.5)
+            return nothing
+        end
         function cost(u, p)
             x, y = u(0.0)
-            return x^2 + max(y - 1, 0)^4 - 13.5y
+            return x^2 + max(y - 1, 0)^4
         end
         prob = BVProblem(
-            BVPFunction(zero_dynamics!, boundary!; cost, bcresid_prototype = zeros(1)),
+            BVPFunction(zero_dynamics!, boundary!; cost, bcresid_prototype = zeros(2)),
             [1.5, 0.5], (0.0, 1.0); lb = [-Inf, -Inf], ub = [Inf, 3.0]
         )
         jac_alg = BVPJacobianAlgorithm(; bc_diffmode = AutoForwardDiff(), nonbc_diffmode = sparse_pair)
