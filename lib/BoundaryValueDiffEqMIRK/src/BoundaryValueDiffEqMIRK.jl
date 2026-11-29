@@ -48,6 +48,7 @@ using PreallocationTools: PreallocationTools, get_tmp, LazyBufferCache
 using PrecompileTools: @compile_workload, @setup_workload
 using Preferences: Preferences
 using SparseArrays: SparseMatrixCSC, sparse
+using SparseConnectivityTracer: TracerLocalSparsityDetector, TracerSparsityDetector
 
 # The public API that BoundaryValueDiffEqMIRK reexports, so that
 # `using BoundaryValueDiffEqMIRK` on its own is enough to pick AD and execution

@@ -418,23 +418,67 @@ end
     return __mirk_first_order_ad(get_dense_ad(ad))
 end
 
+@inline __mirk_global_sparsity_detector(detector) = detector
+@inline function __mirk_global_sparsity_detector(
+        detector::TracerLocalSparsityDetector{TG, TH}
+    ) where {TG, TH}
+    return TracerSparsityDetector{TG, TH}()
+end
+
+@inline __mirk_optimization_boundary_ad(ad) = __mirk_boundary_ad(ad)
+@inline function __mirk_optimization_boundary_ad(ad::AutoSparse)
+    first_order = __mirk_boundary_ad(ad)
+    first_order isa AutoSparse || return first_order
+    return AutoSparse(
+        get_dense_ad(first_order);
+        sparsity_detector = __mirk_global_sparsity_detector(first_order.sparsity_detector),
+        coloring_algorithm = first_order.coloring_algorithm
+    )
+end
+
 @inline __mirk_uses_optimization(alg) = isnothing(alg.nlsolve) && !isnothing(alg.optimize)
 
-@inline __mirk_hessian_sparsity_mode(ad) = ad
-@inline __mirk_hessian_sparsity_mode(::AutoSparse{<:Any, <:ADTypes.KnownJacobianSparsityDetector}) = nothing
+@inline __mirk_supports_hessian_sparsity(::ADTypes.KnownJacobianSparsityDetector) = false
+@inline function __mirk_supports_hessian_sparsity(detector)
+    return hasmethod(ADTypes.hessian_sparsity, Tuple{Any, Any, typeof(detector)})
+end
+
+@inline __mirk_hessian_sparsity_mode(_) = nothing
+@inline function __mirk_hessian_sparsity_mode(ad::AutoSparse)
+    return __mirk_supports_hessian_sparsity(ad.sparsity_detector) ? ad : nothing
+end
 
 @inline function __mirk_hessian_sparsity_mode(diffmode, nonbc_diffmode)
     primary = __mirk_hessian_sparsity_mode(diffmode)
-    if primary isa AutoSparse && !(__default_sparsity_detector(primary) isa ADTypes.NoSparsityDetector)
-        return primary
-    end
-    fallback = __mirk_hessian_sparsity_mode(nonbc_diffmode)
-    return fallback isa AutoSparse ? fallback : primary
+    return primary !== nothing ? primary : __mirk_hessian_sparsity_mode(nonbc_diffmode)
 end
 
 # Dense boundary differentiation can produce a nonzero in any column.
 __mirk_boundary_jacobian_prototype(J::SparseMatrixCSC) = J
 __mirk_boundary_jacobian_prototype(J::AbstractMatrix) = sparse(ones(eltype(J), size(J)))
+
+function __mirk_prepare_boundary_jacobian(loss_bc, resid_bc, bc_diffmode, y, p, ::Val{true})
+    try
+        cache = DI.prepare_jacobian(loss_bc, resid_bc, bc_diffmode, y, Constant(p); strict = Val(false))
+        return cache, bc_diffmode
+    catch
+        dense_diffmode = get_dense_ad(bc_diffmode)
+        dense_diffmode === bc_diffmode && rethrow()
+        cache = DI.prepare_jacobian(loss_bc, resid_bc, dense_diffmode, y, Constant(p); strict = Val(false))
+        return cache, dense_diffmode
+    end
+end
+function __mirk_prepare_boundary_jacobian(loss_bc, bc_diffmode, y, p, ::Val{false})
+    try
+        cache = DI.prepare_jacobian(loss_bc, bc_diffmode, y, Constant(p); strict = Val(false))
+        return cache, bc_diffmode
+    catch
+        dense_diffmode = get_dense_ad(bc_diffmode)
+        dense_diffmode === bc_diffmode && rethrow()
+        cache = DI.prepare_jacobian(loss_bc, dense_diffmode, y, Constant(p); strict = Val(false))
+        return cache, dense_diffmode
+    end
+end
 
 function __construct_problem(cache::MIRKCache{iip}, y::AbstractVector, y₀::AbstractVectorOfArray) where {iip}
     constraint = (!isnothing(cache.prob.f.inequality)) ||
@@ -514,11 +558,10 @@ function __construct_problem(
     end
 
     # Keep the user's full second-order backend in cache.alg for Hessian construction.
-    bc_diffmode = __mirk_boundary_ad(jac_alg.bc_diffmode)
-    if __mirk_uses_optimization(cache.alg) && bc_diffmode isa AutoSparse &&
-            !(__default_sparsity_detector(bc_diffmode) isa ADTypes.KnownJacobianSparsityDetector)
-        # Sparsity inferred at one iterate cannot describe an arbitrary boundary callback.
-        bc_diffmode = get_dense_ad(bc_diffmode)
+    bc_diffmode = if __mirk_uses_optimization(cache.alg)
+        __mirk_optimization_boundary_ad(jac_alg.bc_diffmode)
+    else
+        __mirk_boundary_ad(jac_alg.bc_diffmode)
     end
     jacobian_alg = BVPJacobianAlgorithm(
         bc_diffmode,
@@ -678,14 +721,10 @@ function __construct_problem(
     L_f_prototype = length(f_prototype)
     resid_collocation = safe_similar(y, L_f_prototype * (N - 1))
 
-    cache_bc = if iip
-        DI.prepare_jacobian(
-            loss_bc, resid_bc, bc_diffmode, y, Constant(cache.p); strict = Val(false)
-        )
+    cache_bc, bc_diffmode = if iip
+        __mirk_prepare_boundary_jacobian(loss_bc, resid_bc, bc_diffmode, y, cache.p, Val(true))
     else
-        DI.prepare_jacobian(
-            loss_bc, bc_diffmode, y, Constant(cache.p); strict = Val(false)
-        )
+        __mirk_prepare_boundary_jacobian(loss_bc, bc_diffmode, y, cache.p, Val(false))
     end
 
     sparse_jacobian_prototype = __generate_control_jacobian_prototype(
@@ -774,14 +813,10 @@ function __construct_problem(
     resid_collocation = safe_similar(y, cache.M * (N - 1))
     resid_prototype = vcat(resid_bc, resid_collocation)
 
-    cache_bc = if iip
-        DI.prepare_jacobian(
-            loss_bc, resid_bc, bc_diffmode, y, Constant(cache.p); strict = Val(false)
-        )
+    cache_bc, bc_diffmode = if iip
+        __mirk_prepare_boundary_jacobian(loss_bc, resid_bc, bc_diffmode, y, cache.p, Val(true))
     else
-        DI.prepare_jacobian(
-            loss_bc, bc_diffmode, y, Constant(cache.p); strict = Val(false)
-        )
+        __mirk_prepare_boundary_jacobian(loss_bc, bc_diffmode, y, cache.p, Val(false))
     end
 
     optimizing = __mirk_uses_optimization(cache.alg)
