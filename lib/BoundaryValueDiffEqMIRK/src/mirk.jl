@@ -56,9 +56,7 @@ function SciMLBase.__init(
         optimize_kwargs = (; abstol), verbose = DEFAULT_VERBOSE, kwargs...
     )
     verbose_spec = _process_verbose_param(verbose)
-    @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
     iip = isinplace(prob)
-    diffcache = __cache_trait(alg.jac_alg)
     @assert (iip || isnothing(alg.optimize)) "Out-of-place constraints don't allow optimization solvers "
 
     tune_parameters = haskey(prob.kwargs, :tune_parameters)
@@ -77,6 +75,8 @@ function SciMLBase.__init(
         N,
         Nig,
         u0 = __extract_problem_details(prob; dt, check_positive_dt = true, tune_parameters)
+    @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
+    diffcache = __cache_trait(alg.jac_alg)
     mesh = __extract_mesh(prob.u0, t₀, t₁, Nig)
     mesh_dt = diff(mesh)
 

@@ -593,6 +593,12 @@ end
     )
     @test_throws ArgumentError("The ODESolution initial guess must have at least two strictly increasing saved times.") solve(bvp, MIRK4())
 
+    @testset "$(length(ts)) saved times with $op" for ts in (Float64[], [0.0]), op in (init, solve)
+        short_guess = SciMLBase.build_solution(ode, nothing, ts, Vector{Float64}[[1 + t] for t in ts])
+        short_bvp = remake(bvp; u0 = short_guess)
+        @test_throws ArgumentError("The ODESolution initial guess must have at least two strictly increasing saved times.") op(short_bvp, MIRK4())
+    end
+
     ts = [0.0, 0.25, 0.5, 1.0]
     guess = SciMLBase.build_solution(ode, nothing, ts, [[1 + t] for t in ts])
     sol = solve(remake(bvp; u0 = guess), MIRK4())

@@ -1,5 +1,5 @@
 using BoundaryValueDiffEqFIRK: RadauIIa5
-using SciMLBase: ODEProblem, TwoPointBVProblem, build_solution, init
+using SciMLBase: ODEProblem, ReturnCode, TwoPointBVProblem, build_solution, init, remake, solve
 using Test
 
 module DocumentedFIRKWorkflow
@@ -95,5 +95,21 @@ end
     @testset "nested_nlsolve = $nested" for nested in (true, false)
         alg = RadauIIa5(; nested_nlsolve = nested)
         @test_throws ArgumentError("The ODESolution initial guess must have at least two strictly increasing saved times.") init(bvp, alg)
+
+        @testset "$(length(ts)) saved times with $op" for ts in (Float64[], [0.0]), op in (init, solve)
+            short_guess = build_solution(ode, nothing, ts, Vector{Float64}[[1 + t] for t in ts])
+            short_bvp = remake(bvp; u0 = short_guess)
+            @test_throws ArgumentError("The ODESolution initial guess must have at least two strictly increasing saved times.") op(short_bvp, alg)
+        end
+
+        ts = [0.0, 0.25, 0.5, 1.0]
+        valid_guess = build_solution(ode, nothing, ts, [[1 + t] for t in ts])
+        sol = solve(remake(bvp; u0 = valid_guess), alg)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.prob.p ≈ [2.0]
+        @testset "Interpolation at $t" for t in (0.0, 0.125, 1.0)
+            @test sol(t) ≈ [1 + 2t]
+            @test sol(t, Val{1}) ≈ [2.0]
+        end
     end
 end
