@@ -275,7 +275,25 @@ function (s::EvalSol{C})(tvals::AbstractArray{<:Number}) where {C <: MIRKCache}
 end
 
 # Intermediate derivative solution for evaluating derivative boundary conditions
-function (s::EvalSol{C})(tval::Number, ::Type{Val{1}}) where {C <: MIRKCache}
+function (s::EvalSol{C})(tval::Number, ::Type{Val{1}}) where {iip, C <: MIRKCache{iip}}
+    (; t, cache) = s
+    at_start = tval == first(t)
+    if (at_start || tval == last(t)) &&
+            cache.mass_matrix isa LinearAlgebra.UniformScaling &&
+            isnothing(cache.singular_term) && !__has_control_variables(cache, cache.M)
+        # The boundary-only loss can run without updating the collocation stages.
+        u, time = at_start ? (first(s.u), first(t)) : (last(s.u), last(t))
+        if iip
+            du = similar(u)
+            cache.f(vec(du), vec(u), cache.p, time)
+            return du
+        end
+        return reshape(cache.f(vec(u), cache.p, time), size(u))
+    end
+    return __interp_derivative(s, tval)
+end
+
+function __interp_derivative(s::EvalSol{<:MIRKCache}, tval::Number)
     (; t, cache) = s
     (; alg, stage, k_discrete, k_interp, mesh_dt) = cache
     z′ = zeros(typeof(tval), cache.M)
@@ -414,7 +432,7 @@ function __construct_then_solve_root_problem(sol::EvalSol{C}, tspan::Tuple) wher
     nlsols = Vector{SciMLBase.NonlinearSolution}(undef, length(nlprobs))
     nlsolve_alg = __FastShortcutNonlinearPolyalg(eltype(sol.cache))
     for i in 1:n
-        f = @closure (t, p) -> sol(t, Val{1})[i]
+        f = @closure (t, p) -> __interp_derivative(sol, t)[i]
         nlprob = NonlinearProblem(f, sol.cache.prob.u0[i], tspan)
         nlsols[i] = solve(nlprob, nlsolve_alg)
     end
