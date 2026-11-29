@@ -19,7 +19,7 @@ using BoundaryValueDiffEqCore: BoundaryValueDiffEqCore,
     recursive_flatten_twopoint!,
     __extract_mesh,
     __initial_guess_on_mesh,
-    __build_solution, get_dense_ad,
+    __build_solution, get_dense_ad, nodual_value,
     AbstractErrorControl, DefectControl, GlobalErrorControl,
     SequentialErrorControl, HybridErrorControl, HOErrorControl,
     __use_both_error_control, __default_coloring_algorithm,
@@ -48,6 +48,7 @@ using PreallocationTools: PreallocationTools, get_tmp, LazyBufferCache
 using PrecompileTools: @compile_workload, @setup_workload
 using Preferences: Preferences
 using SparseArrays: sparse
+using SparseConnectivityTracer: TracerSparsityDetector, jacobian_eltype
 
 # The public API that BoundaryValueDiffEqMIRK reexports, so that
 # `using BoundaryValueDiffEqMIRK` on its own is enough to pick AD and execution

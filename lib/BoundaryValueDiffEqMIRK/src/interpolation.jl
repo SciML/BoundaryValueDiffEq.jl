@@ -275,7 +275,7 @@ function (s::EvalSol{C})(tvals::AbstractArray{<:Number}) where {C <: MIRKCache}
 end
 
 # Intermediate derivative solution for evaluating derivative boundary conditions
-function (s::EvalSol{C})(tval::Number, ::Type{Val{1}}) where {iip, C <: MIRKCache{iip}}
+function (s::EvalSol{<:MIRKCache})(tval::Number, ::Type{Val{1}})
     (; t, cache) = s
     at_start = tval == first(t)
     if (at_start || tval == last(t)) &&
@@ -283,14 +283,51 @@ function (s::EvalSol{C})(tval::Number, ::Type{Val{1}}) where {iip, C <: MIRKCach
             isnothing(cache.singular_term) && !__has_control_variables(cache, cache.M)
         # The boundary-only loss can run without updating the collocation stages.
         u, time = at_start ? (first(s.u), first(t)) : (last(s.u), last(t))
-        if iip
-            du = similar(u)
-            cache.f(vec(du), vec(u), cache.p, time)
-            return du
-        end
-        return reshape(cache.f(vec(u), cache.p, time), size(u))
+        return __endpoint_derivative(cache, vec(u), time)
     end
     return __interp_derivative(s, tval)
+end
+
+# Use the collocation backend for RHS sensitivities within a boundary callback.
+function __endpoint_derivative(cache::MIRKCache{iip}, u, time) where {iip}
+    (; f, p, alg) = cache
+    (; bc_diffmode, nonbc_diffmode) = alg.jac_alg
+    inplace = Val(iip)
+    rhs = @closure x -> __evaluate_endpoint_rhs(f, x, p, time, inplace)
+    rhs_backend = get_dense_ad(nonbc_diffmode)
+    bc_backend = get_dense_ad(bc_diffmode)
+    finite_diff = rhs_backend isa Union{AutoFiniteDiff, ADTypes.AutoFiniteDifferences}
+    if rhs_backend === nothing || (rhs_backend === bc_backend && !finite_diff)
+        return rhs(u)
+    end
+
+    if bc_diffmode isa AutoSparse
+        detector = ADTypes.sparsity_detector(bc_diffmode)
+        if detector isa TracerSparsityDetector && eltype(u) === jacobian_eltype(u, detector)
+            # Global tracers carry dependencies without a primal RHS input.
+            return fill(sum(u), length(u))
+        end
+    end
+
+    # Local sparsity tracing uses a different dual type from ForwardDiff. Evaluate
+    # its primal RHS and conservatively mark dependence on the endpoint state.
+    if !(eltype(u) <: ForwardDiff.Dual)
+        primal = nodual_value(u)
+        if primal !== u
+            return rhs(primal) .+ sum(u .- primal)
+        end
+    end
+    return DI.DifferentiateWith(rhs, rhs_backend)(u)
+end
+
+function __evaluate_endpoint_rhs(f::F, u, p, time, ::Val{true}) where {F}
+    du = similar(u)
+    f(du, u, p, time)
+    return du
+end
+
+function __evaluate_endpoint_rhs(f::F, u, p, time, ::Val{false}) where {F}
+    return copy(vec(f(u, p, time)))
 end
 
 function __interp_derivative(s::EvalSol{<:MIRKCache}, tval::Number)
@@ -301,7 +338,9 @@ function __interp_derivative(s::EvalSol{<:MIRKCache}, tval::Number)
     dt = mesh_dt[ii]
     τ = (tval - t[ii]) / dt
     _, w′ = interp_weights(τ, alg)
-    __maybe_matmul!(z′, @view(k_discrete[ii].du[:, 1:stage]), @view(w′[1:stage]))
+    K = __needs_diffcache(alg.jac_alg) ? @view(k_discrete[ii].du[:, 1:stage]) :
+        @view(k_discrete[ii][:, 1:stage])
+    __maybe_matmul!(z′, K, @view(w′[1:stage]))
     __maybe_matmul!(
         z′, @view(k_interp.u[ii][:, 1:(cache.ITU.s_star - stage)]), @view(w′[(stage + 1):cache.ITU.s_star]),
         true, true
