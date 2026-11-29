@@ -72,16 +72,26 @@ end
         return nothing
     end
 
+    # In nonlinear mode the native solver exercises the guess callback. For
+    # this fixture it converges with four collocation points.
+    guess_algorithm = COLSYS(; collocationpts = 4)
     @testset "Callable guess" begin
-        guess(p, t) = exact(t)
+        guess_times = Float64[]
+        function guess(p, t)
+            push!(guess_times, t)
+            return exact(t)
+        end
         prob = TwoPointBVProblem(
             rhs!, (left!, right!), guess, tspan; bcresid_prototype = (zeros(1), zeros(1))
         )
-        check_solution(solve(prob, COLSYS(); dt = 0.3))
+        check_solution(solve(prob, guess_algorithm; dt = 0.3))
+        @test any(t -> 0 < t < 1, guess_times)
 
-        # Without a prototype, the endpoint callbacks receive a single state.
-        prob_oop = TwoPointBVProblem(rhs, (left, right), guess, tspan)
-        check_solution(solve(prob_oop, COLSYS(); dt = 0.3))
+        # Specify the problem class so SciMLBase leaves prototype inference to the solver.
+        empty!(guess_times)
+        prob_oop = TwoPointBVProblem(rhs, (left, right), guess, tspan; nlls = false)
+        check_solution(solve(prob_oop, guess_algorithm; dt = 0.3))
+        @test any(t -> 0 < t < 1, guess_times)
     end
 
     @testset "Sampled guess" begin
@@ -89,7 +99,7 @@ end
         prob = TwoPointBVProblem(
             rhs!, (left!, right!), samples, tspan; bcresid_prototype = (zeros(1), zeros(1))
         )
-        check_solution(solve(prob, COLSYS()))
+        check_solution(solve(prob, guess_algorithm))
     end
 
     @testset "Out-of-place Jacobian and non-dividing step" begin
