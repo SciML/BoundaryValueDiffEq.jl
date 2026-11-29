@@ -307,3 +307,24 @@ end
         end
     end
 end
+
+@testset "Endpoint sparsity remains valid across trial states" begin
+    rhs(u, p, t) = [u[2] > 0 ? u[2]^2 : zero(u[2]), zero(u[2])]
+    function bc(sol, p, t)
+        t0 = first(t)
+        u = sol(t0)
+        return [u[1] + sol(t0, Val{1})[1], u[2]]
+    end
+    prob = BVProblem(rhs, bc, zeros(2), (0.0, 1.0))
+    cache = init(prob, MIRK.MIRK4(); dt = 0.5, adaptive = false)
+    trait = MIRK.__cache_trait(cache.alg.jac_alg)
+    loss = x -> MIRK.__mirk_loss_bc(
+        x, cache.p, cache.problem_type, cache.bc, cache.y, cache.mesh, cache, trait
+    )
+    trial = zeros(2 * length(cache.mesh))
+    mode = cache.alg.jac_alg.bc_diffmode
+    prep = MIRK.DI.prepare_jacobian(loss, mode, trial)
+    trial[2] = 2
+    jac = MIRK.DI.jacobian(loss, prep, mode, trial)
+    @test jac ≈ sparse([1, 1, 2], [1, 2, 2], [1.0, 4.0, 1.0], 2, length(trial))
+end
