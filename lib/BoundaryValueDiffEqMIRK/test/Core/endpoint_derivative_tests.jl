@@ -378,16 +378,11 @@ end
         )
         @testset "$label" begin
             cache = init(prob, alg; dt, adaptive = false)
-            trait = MIRK.__cache_trait(cache.alg.jac_alg)
-            loss = x -> MIRK.__mirk_loss_bc(
-                x, cache.p, cache.problem_type, cache.bc, cache.y, cache.mesh, cache, trait
-            )
             trial = repeat(initial, length(cache.mesh))
-            mode = cache.alg.jac_alg.bc_diffmode
-            prep = MIRK.DI.prepare_jacobian(loss, mode, trial)
+            nlprob = MIRK.__construct_problem(cache, trial, copy(cache.y₀))
             trial[1] = 1.0
-            jac = MIRK.DI.jacobian(loss, prep, mode, trial)
-            @test jac == sparse([1, 2, 2], [1, 1, 2], [1.0, 2.0, 2.0], 2, length(trial))
+            jac = nlprob.f.jac(trial, nlprob.p)
+            @test jac[1:2, :] == sparse([1, 2, 2], [1, 1, 2], [1.0, 2.0, 2.0], 2, length(trial))
 
             sol = solve(prob, alg; dt, adaptive = false, nlsolve_kwargs = (; maxiters = 20))
             @test successful_retcode(sol)
@@ -404,15 +399,11 @@ end
     end
     prob = BVProblem(rhs, bc, [0.0, 1.0], (0.0, 1.0))
     cache = init(prob, MIRK.MIRK4(); dt = 0.5, adaptive = false)
-    trait = MIRK.__cache_trait(cache.alg.jac_alg)
-    loss = x -> MIRK.__mirk_loss_bc(
-        x, cache.p, cache.problem_type, cache.bc, cache.y, cache.mesh, cache, trait
-    )
     trial = repeat(prob.u0, length(cache.mesh))
-    mode = cache.alg.jac_alg.bc_diffmode
-    prep = MIRK.DI.prepare_jacobian(loss, mode, trial)
+    nlprob = MIRK.__construct_problem(cache, trial, copy(cache.y₀))
     trial[1] = 1.0
-    @test MIRK.DI.jacobian(loss, prep, mode, trial) == sparse([1, 2], [1, 2], ones(2), 2, length(trial))
+    jac = nlprob.f.jac(trial, nlprob.p)
+    @test jac[1:2, :] == sparse([1, 2], [1, 2], ones(2), 2, length(trial))
 end
 
 @testset "Sparse stacked Jacobians reserve the full boundary block" begin
@@ -438,6 +429,41 @@ end
             jac = nlprob.f.jac(trial, nlprob.p)
             @test jac[rows, 1:2] == expected
             @test nnz(jac[rows, :]) == length(rows) * length(trial)
+        end
+    end
+end
+
+@testset "Default boundary coloring uses one evaluation for a value-only callback" begin
+    calls = Ref(0)
+    rhs(u, p, t) = 0.0
+    rhs!(du, u, p, t) = fill!(du, 0.0)
+    function bc(sol, p, t)
+        calls[] += 1
+        return sol(first(t)) .- 1
+    end
+    bc!(res, sol, p, t) = copyto!(res, bc(sol, p, t))
+
+    n = 16
+    dt = 0.125
+    for (f, boundary) in ((rhs, bc), (rhs!, bc!))
+        @testset "$(nameof(boundary))" begin
+            prob = BVProblem(f, boundary, zeros(n), (0.0, 1.0))
+            cache = init(prob, MIRK.MIRK4(); dt, adaptive = false)
+            trial = copy(cache.y₀_flat)
+            nlprob = MIRK.__construct_problem(cache, trial, copy(cache.y₀))
+            jac = copy(nlprob.f.jac_prototype)
+            calls[] = 0
+            if f === rhs!
+                nlprob.f.jac(jac, trial, nlprob.p)
+            else
+                jac = nlprob.f.jac(trial, nlprob.p)
+            end
+            @test calls[] == 1
+            @test jac[1:n, :] == sparse(1:n, 1:n, ones(n), n, length(trial))
+
+            sol = solve(prob, MIRK.MIRK4(); dt, adaptive = false)
+            @test successful_retcode(sol)
+            @test all(u -> u ≈ ones(n), sol.u)
         end
     end
 end
