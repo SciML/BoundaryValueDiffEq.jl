@@ -274,7 +274,7 @@ end
     end
 end
 
-@testset "Constant endpoint RHS preserves boundary sparsity" begin
+@testset "Constant endpoint RHS has an identity boundary Jacobian" begin
     n = 128
     rhs(u, p, t) = 0.0
     bc(sol, p, t) = sol(first(t)) .+ sol(first(t), Val{1}) .- 1
@@ -290,7 +290,11 @@ end
             trial = zeros(n * length(cache.mesh))
             jac = MIRK.DI.jacobian(loss, cache.alg.jac_alg.bc_diffmode, trial)
             @test jac == sparse(1:n, 1:n, ones(n), n, length(trial))
-            @test nnz(jac) == n
+            if jac_alg.bc_diffmode === nothing
+                @test count(!iszero, jac) == n
+            else
+                @test nnz(jac) == n
+            end
         end
     end
 end
@@ -409,4 +413,31 @@ end
     prep = MIRK.DI.prepare_jacobian(loss, mode, trial)
     trial[1] = 1.0
     @test MIRK.DI.jacobian(loss, prep, mode, trial) == sparse([1, 2], [1, 2], ones(2), 2, length(trial))
+end
+
+@testset "Sparse stacked Jacobians reserve the full boundary block" begin
+    rhs(u, p, t) = 2 .* u
+    product_bc(sol, p, t) = [sol(first(t), Val{1})[1] * sol(first(t))[2] - 1]
+    coupled_bc(sol, p, t) = [sol(first(t))[1] - 1; product_bc(sol, p, t)]
+    initial = [0.0, 1.0]
+    tspan = (0.0, 1.0)
+    for (prob, expected) in (
+            (
+                BVProblem(BVPFunction(rhs, product_bc; bcresid_prototype = zeros(1)), initial, tspan),
+                [2.0 2.0],
+            ),
+            (BVProblem(rhs, coupled_bc, initial, tspan; lb = [-10.0, -10.0]), [1.0 0.0; 2.0 2.0]),
+        )
+        @testset "$(size(expected, 1)) boundary rows" begin
+            cache = init(prob, MIRK.MIRK4(); dt = 0.25, adaptive = false)
+            trial = copy(cache.y₀_flat)
+            nlprob = MIRK.__construct_problem(cache, trial, copy(cache.y₀))
+            rows = axes(expected, 1)
+            @test nnz(nlprob.f.jac_prototype[rows, :]) == length(rows) * length(trial)
+            trial[1] = 1
+            jac = nlprob.f.jac(trial, nlprob.p)
+            @test jac[rows, 1:2] == expected
+            @test nnz(jac[rows, :]) == length(rows) * length(trial)
+        end
+    end
 end
