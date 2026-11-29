@@ -1,20 +1,17 @@
-using ADTypes: AutoFiniteDiff
+using ADTypes: AutoFiniteDiff, AutoForwardDiff
 import BoundaryValueDiffEqMIRK as MIRK
 using BoundaryValueDiffEqCore: BVPJacobianAlgorithm
-using SciMLBase: BVProblem, init, solve, successful_retcode
+using SciMLBase: BVPFunction, BVProblem, init, solve, successful_retcode
 using Test
 
 @testset "MIRK boundary callback endpoint derivatives" begin
-    for alg in (MIRK.MIRK2(), MIRK.MIRK3(), MIRK.MIRK4(), MIRK.MIRK5(), MIRK.MIRK6())
+    for alg in (MIRK.MIRK2(), MIRK.MIRK3(), MIRK.MIRK4(), MIRK.MIRK5(), MIRK.MIRK6(), MIRK.MIRK6I())
         @testset "Unit slopes with $(nameof(typeof(alg)))" begin
             unit_rhs!(du, u, p, t) = (du[1] = 1)
             value_bc!(res, u, p, t) = (res[1] = u(0.0)[1])
             prob = BVProblem(unit_rhs!, value_bc!, (p, t) -> [t], (0.0, 1.0))
             cache = init(prob, alg; dt = 0.25, adaptive = false)
 
-            # The exact stages for y(t) = t are one for every method.
-            foreach(k -> fill!(k.du, 1), cache.k_discrete)
-            foreach(k -> fill!(k, 1), cache.k_interp.u)
             u = MIRK.EvalSol([[t] for t in cache.mesh], cache.mesh, cache)
             @test u(0.0, Val{1})[1] ≈ 1
             @test u(1.0, Val{1})[1] ≈ 1
@@ -78,6 +75,92 @@ using Test
                 sol = solve(prob, alg; dt = 0.25, adaptive = false)
                 @test successful_retcode(sol)
                 @test [first(sol.u)[2], last(sol.u)[2]] ≈ [1, exp(1)] atol = 1.0e-6
+            end
+        end
+    end
+end
+
+@testset "Flat endpoint derivatives for matrix states" begin
+    tspan = (0.0, 1.0)
+    initial = [1.0 3.0; 2.0 4.0]
+    target = [1.0, 2.0, 3 * exp(1), 4 * exp(1)]
+    paired_slopes(left::AbstractVector, right::AbstractVector) = [left[1:2]; right[3:4]]
+
+    matrix_rhs(u, p, t) = u
+    matrix_rhs!(du, u, p, t) = copyto!(du, u)
+    function matrix_bc(sol, p, t)
+        return paired_slopes(sol(0.0, Val{1}), sol(1.0, Val{1})) - target
+    end
+    matrix_bc!(res, sol, p, t) = copyto!(res, matrix_bc(sol, p, t))
+    for (f, bc) in ((matrix_rhs!, matrix_bc!), (matrix_rhs, matrix_bc))
+        @testset "$(nameof(f))" begin
+            prob = BVProblem(BVPFunction(f, bc; bcresid_prototype = zeros(4)), ones(2, 2), tspan)
+            sol = solve(prob, MIRK.MIRK4(); dt = 0.125, adaptive = false)
+            @test successful_retcode(sol)
+            @test size(first(sol.u)) == (2, 2)
+            @test first(sol.u) ≈ initial atol = 2.0e-5
+            @test last(sol.u) ≈ exp(1) .* initial atol = 2.0e-5
+        end
+    end
+end
+
+@testset "Out-of-place endpoint slopes have independent storage" begin
+    identity_rhs(u, p, t) = u
+    value_bc(sol, p, t) = sol(0.0) .- 1
+    prob = BVProblem(identity_rhs, value_bc, [1.0], (0.0, 1.0))
+    cache = init(prob, MIRK.MIRK4(); dt = 0.25, adaptive = false)
+    states = [[1.0 + t] for t in cache.mesh]
+    sol = MIRK.EvalSol(states, cache.mesh, cache)
+    for t in (0.0, 1.0)
+        slope = sol(t, Val{1})
+        @test slope == [1.0 + t]
+        slope[1] = 7.0
+        @test sol(t) == [1.0 + t]
+        @test sol(t, Val{1}) == [1.0 + t]
+    end
+end
+
+@testset "Split boundary and RHS Jacobians" begin
+    strict_rhs(u::AbstractVector{Float64}, p, t) = p .* u
+    function strict_rhs!(du::AbstractVector{Float64}, u::AbstractVector{Float64}, p, t)
+        du .= p .* u
+        return nothing
+    end
+    slope_bc(sol, p, t) = [sol(first(t), Val{1})[1] - p]
+    slope_bc!(res, sol, p, t) = copyto!(res, slope_bc(sol, p, t))
+    for bc_diffmode in (AutoForwardDiff(), missing)
+        for (f, bc) in ((strict_rhs!, slope_bc!), (strict_rhs, slope_bc))
+            @testset "$(nameof(f)), boundary mode $(bc_diffmode)" begin
+                jac_alg = BVPJacobianAlgorithm(; bc_diffmode, nonbc_diffmode = AutoFiniteDiff())
+                prob = BVProblem(f, bc, [0.5], (0.5, 1.5), 2.0)
+                sol = solve(prob, MIRK.MIRK4(; jac_alg); dt = 0.125, adaptive = false)
+                @test successful_retcode(sol)
+                @test first(sol.u)[1] ≈ 1.0
+                @test last(sol.u)[1] ≈ exp(2) rtol = 3.0e-5
+            end
+        end
+    end
+end
+
+@testset "Time-dependent endpoint and polynomial derivatives" begin
+    rhs(u, p, t) = [p + 2t]
+    bc(sol, p, t) = [sol(first(t))[1]]
+    prob = BVProblem(rhs, bc, [0.0], (0.5, 1.5), 3.0)
+    for method in (MIRK.MIRK2, MIRK.MIRK3, MIRK.MIRK4, MIRK.MIRK5, MIRK.MIRK6, MIRK.MIRK6I)
+        for jac_alg in (BVPJacobianAlgorithm(), BVPJacobianAlgorithm(AutoFiniteDiff()))
+            @testset "$method, $(jac_alg.bc_diffmode)" begin
+                cache = init(prob, method(; jac_alg); dt = 0.25, adaptive = false)
+                for (i, dt) in enumerate(cache.mesh_dt)
+                    k = cache.k_discrete[i]
+                    discrete = k isa AbstractMatrix ? k : k.du
+                    discrete[1, :] .= prob.p .+ 2 .* (cache.mesh[i] .+ dt .* cache.TU.c)
+                    cache.k_interp.u[i][1, :] .= prob.p .+ 2 .* (cache.mesh[i] .+ dt .* cache.ITU.c_star)
+                end
+                sol = MIRK.EvalSol([[3t + t^2] for t in cache.mesh], cache.mesh, cache)
+                @test sol(0.5, Val{1}) ≈ [4.0]
+                @test sol(1.5, Val{1}) ≈ [6.0]
+                @test sol(0.625, Val{1}) ≈ [4.25]
+                @test sol(1.375, Val{1}) ≈ [5.75]
             end
         end
     end
