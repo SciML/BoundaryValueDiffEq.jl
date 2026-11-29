@@ -313,15 +313,6 @@ function __endpoint_derivative(cache::MIRKCache{iip}, u, time, i) where {iip}
         detector = ADTypes.sparsity_detector(bc_diffmode)
         if detector isa TracerSparsityDetector && eltype(u) === jacobian_eltype(u, detector)
             return __trace_endpoint_rhs(rhs, u)
-        elseif detector isa TracerLocalSparsityDetector
-            primal = nodual_value(u)
-            if eltype(u) === jacobian_eltype(primal, detector)
-                # The Jacobian reuses this pattern across trial states. Use structural
-                # dependencies and attach them to the unmodified RHS primal values.
-                slopes = rhs(primal)
-                pattern = __trace_endpoint_rhs(rhs, map(SparseConnectivityTracer.tracer, u))
-                return map(eltype(u), slopes, pattern)
-            end
         end
     end
 

@@ -57,7 +57,14 @@ function SciMLBase.__init(
         optimize_kwargs = (; abstol), verbose = DEFAULT_VERBOSE, kwargs...
     )
     verbose_spec = _process_verbose_param(verbose)
-    @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
+    jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
+    bc_diffmode = jac_alg.bc_diffmode
+    if prob.problem_type isa StandardBVProblem && bc_diffmode isa AutoSparse &&
+            ADTypes.sparsity_detector(bc_diffmode) isa TracerLocalSparsityDetector
+        # A boundary callback can acquire dependencies as the trial state changes.
+        @set! jac_alg.bc_diffmode = get_dense_ad(bc_diffmode)
+    end
+    @set! alg.jac_alg = jac_alg
     iip = isinplace(prob)
     diffcache = __cache_trait(alg.jac_alg)
     @assert (iip || isnothing(alg.optimize)) "Out-of-place constraints don't allow optimization solvers "
@@ -681,7 +688,7 @@ function __construct_problem(
             loss_collocation, cache_collocation, nonbc_diffmode, y, Constant(cache.p)
         )
     end
-    jac_prototype = vcat(J_bc, J_c)
+    jac_prototype = __stack_mirk_jacobians(J_bc, J_c)
 
     jac = if iip
         @closure (
@@ -792,8 +799,10 @@ function __construct_problem(
         )
     end
 
-    if J_full_band === nothing
-        jac_prototype = vcat(J_bc, J_c)
+    if !isnothing(cache.alg.optimize) || (J_full_band === nothing && nonbc_diffmode isa AutoSparse)
+        jac_prototype = __stack_mirk_jacobians(J_bc, __mirk_sparse_block(J_c))
+    elseif J_full_band === nothing
+        jac_prototype = __stack_mirk_jacobians(J_bc, J_c)
     else
         jac_prototype = AlmostBandedMatrix{eltype(cache)}(J_full_band, J_bc)
     end

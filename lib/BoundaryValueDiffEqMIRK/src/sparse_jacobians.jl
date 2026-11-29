@@ -73,3 +73,19 @@ function __control_jacobian_pattern(y, M, N, L_f, L_a, L_b)
     end
     return _sparse_like(rows, cols, y, n_rows, M * N)
 end
+
+
+function __stack_mirk_jacobians(J_bc, J_c)
+    return vcat(issparse(J_c) ? __mirk_sparse_block(J_bc) : J_bc, J_c)
+end
+
+__mirk_sparse_block(J::BandedMatrix) = sparse(J)
+
+function __mirk_sparse_block(J)
+    issparse(J) && return J
+    m, n = size(J)
+    # Preserve zero entries in a dense block when the destination is sparse.
+    block = _sparse_like(repeat(1:m, n), repeat(1:n; inner = m), J, m, n)
+    copyto!(nonzeros(block), vec(J))
+    return block
+end
