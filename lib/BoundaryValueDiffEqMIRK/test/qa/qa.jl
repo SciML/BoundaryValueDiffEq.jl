@@ -13,10 +13,10 @@ run_qa(
         all_explicit_imports_are_public = (;
             ignore = (:StandardBVProblem, :pickchunksize),
         ),
-        # SciMLStructures interface (Tunable/canonicalize/isscimlstructure) is not
-        # marked public.
+        # SciMLStructures does not mark its interface public. SparseConnectivityTracer
+        # exposes the pattern of a dual through its internal tracer accessor.
         all_qualified_accesses_are_public = (;
-            ignore = (:Tunable, :canonicalize, :isscimlstructure),
+            ignore = (:Tunable, :canonicalize, :isscimlstructure, :tracer),
         ),
     ),
     reexports_allow = MIRK_REEXPORTS,

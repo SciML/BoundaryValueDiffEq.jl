@@ -10,6 +10,18 @@ end
 @inline _collocation_tmp(cache, u, ::DiffCacheNeeded) = get_tmp(cache, u)
 @inline _collocation_tmp(cache, _, ::NoDiffCacheNeeded) = cache
 
+@inline __mirk_stage_time(t, c, h) = t + c * h
+
+@inline function __mirk_stage_rhs!(f, du, u, p, t, ::Val{true})
+    f(du, u, p, t)
+    return nothing
+end
+
+@inline function __mirk_stage_rhs!(f, du, u, p, t, ::Val{false})
+    du .= f(u, p, t)
+    return nothing
+end
+
 @views function __mirk_collocation_interval!(
         i, residual, collocation_cache, k_discrete, f!, TU::MIRKTableau, y, u, p,
         mass_matrix, algebraic_indices, mesh, mesh_dt, stage::Int, _, singular_term,
@@ -31,8 +43,8 @@ end
             end
             tmp[j] = (1 - v[r]) * yᵢ[j] + v[r] * yᵢ₊₁[j] + h * stage_sum
         end
-        t = mesh[i] + c[r] * h
-        f!(K[:, r], tmp, p, t)
+        t = __mirk_stage_time(mesh[i], c[r], h)
+        __mirk_stage_rhs!(f!, K[:, r], tmp, p, t, Val(true))
         __add_singular_term!(K[:, r], singular_term, tmp, t)
     end
 
@@ -83,7 +95,7 @@ end
         for j in eachindex(tmpu)
             tmpu[j] = (1 - v[r]) * yᵢ_control[j] + v[r] * yᵢ₊₁_control[j]
         end
-        f!(K[:, r], tmp, p, mesh[i] + c[r] * h)
+        __mirk_stage_rhs!(f!, K[:, r], tmp, p, __mirk_stage_time(mesh[i], c[r], h), Val(true))
     end
 
     __apply_algebraic_constraint!(
@@ -158,8 +170,8 @@ end
             end
             tmp[j] = (1 - v[r]) * yᵢ[j] + v[r] * yᵢ₊₁[j] + h * stage_sum
         end
-        t = mesh[i] + c[r] * h
-        K[:, r] .= f(tmp, p, t)
+        t = __mirk_stage_time(mesh[i], c[r], h)
+        __mirk_stage_rhs!(f, K[:, r], tmp, p, t, Val(false))
         __add_singular_term!(K[:, r], singular_term, tmp, t)
     end
 

@@ -6,6 +6,7 @@
     in_size
     f
     mass_matrix
+    identity_mass::Bool
     algebraic_indices
     bc
     prob                       # BVProblem
@@ -260,11 +261,14 @@ function SciMLBase.__init(
         prob
     end
 
-    algebraic_indices = __get_algebraic_indices(prob.f.mass_matrix)
+    mass_matrix = prob.f.mass_matrix
+    # Collocation treats UniformScaling as identity. Recognize explicit identities once.
+    identity_mass = mass_matrix isa LinearAlgebra.UniformScaling || isone(mass_matrix)
+    algebraic_indices = __get_algebraic_indices(mass_matrix)
     __check_dae_adaptivity(algebraic_indices, adaptive)
 
     return MIRKCache{iip, T, use_both, typeof(diffcache), tune_parameters}(
-        alg_order(alg), stage, N, size(u0), f, prob.f.mass_matrix, algebraic_indices, bc, prob_, prob.problem_type, prob.p, alg,
+        alg_order(alg), stage, N, size(u0), f, mass_matrix, identity_mass, algebraic_indices, bc, prob_, prob.problem_type, prob.p, alg,
         TU, ITU, f_prototype, bcresid_prototype, mesh, mesh_dt, k_discrete, k_interp, y,
         y₀, y₀_flat, residual, fᵢ_cache, fᵢ₂_cache, collocation_cache, errors,
         new_stages, resid₁_size, prob.singular_term, nlsolve_kwargs, optimize_kwargs,

@@ -279,11 +279,14 @@ function (s::EvalSol{<:MIRKCache})(tval::Number, ::Type{Val{1}})
     (; t, cache) = s
     at_start = tval == first(t)
     if (at_start || tval == last(t)) &&
-            cache.mass_matrix isa LinearAlgebra.UniformScaling &&
+            cache.identity_mass &&
             isnothing(cache.singular_term) && !__has_control_variables(cache, cache.M)
         # The boundary-only loss can run without updating the collocation stages.
         u, time = at_start ? (first(s.u), first(t)) : (last(s.u), last(t))
-        return __endpoint_derivative(cache, vec(u), time)
+        h = at_start ? first(cache.mesh_dt) : last(cache.mesh_dt)
+        # Use the stage-time type without displacing or rounding the endpoint by arithmetic.
+        stage_time = __mirk_stage_time(time, zero(eltype(cache.TU.c)), h)
+        return __endpoint_derivative(cache, vec(u), oftype(stage_time, time))
     end
     return __interp_derivative(s, tval)
 end
@@ -299,13 +302,15 @@ function __endpoint_derivative(cache::MIRKCache{iip}, u, time) where {iip}
     if bc_diffmode isa AutoSparse
         detector = ADTypes.sparsity_detector(bc_diffmode)
         if detector isa TracerSparsityDetector && eltype(u) === jacobian_eltype(u, detector)
-            # Global tracers carry dependencies without a primal RHS input.
-            return fill(sum(u), length(u))
+            return __trace_endpoint_rhs(rhs, u)
         elseif detector isa TracerLocalSparsityDetector
             primal = nodual_value(u)
             if eltype(u) === jacobian_eltype(primal, detector)
-                # Preserve the primal RHS and conservatively trace its dependence on u.
-                return rhs(primal) .+ sum(u .- primal)
+                # The Jacobian reuses this pattern across trial states. Use structural
+                # dependencies and attach them to the unmodified RHS primal values.
+                slopes = rhs(primal)
+                pattern = __trace_endpoint_rhs(rhs, map(SparseConnectivityTracer.tracer, u))
+                return map(eltype(u), slopes, pattern)
             end
         end
     end
@@ -317,17 +322,20 @@ function __endpoint_derivative(cache::MIRKCache{iip}, u, time) where {iip}
     return DI.DifferentiateWith(rhs, rhs_backend)(u)
 end
 
-function __evaluate_endpoint_rhs(f::F, u, p, time, ::Val{true}) where {F}
-    du = similar(u)
-    # The in-place collocation RHS receives a view of one stage column.
-    f(view(reshape(du, :, 1), :, 1), u, p, time)
-    return du
+function __trace_endpoint_rhs(rhs::F, u) where {F}
+    try
+        return rhs(u)
+    catch err
+        err isa Union{InterruptException, OutOfMemoryError, StackOverflowError} && rethrow()
+        # An RHS can support the numerical backend without accepting sparsity tracers.
+        return fill(sum(u), length(u))
+    end
 end
 
-function __evaluate_endpoint_rhs(f::F, u, p, time, ::Val{false}) where {F}
-    du = similar(u)
-    du .= f(u, p, time)
-    return du
+function __evaluate_endpoint_rhs(f::F, u, p, time, inplace::Val) where {F}
+    k = similar(u, length(u), 1)
+    __mirk_stage_rhs!(f, view(k, :, 1), u, p, time, inplace)
+    return vec(k)
 end
 
 function __interp_derivative(s::EvalSol{<:MIRKCache}, tval::Number)
