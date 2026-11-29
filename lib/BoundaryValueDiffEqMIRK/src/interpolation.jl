@@ -205,6 +205,16 @@ end
 
 @inline __build_interpolation(cache::MIRKCache, u::AbstractVector) = MIRKInterpolation(cache.mesh, u, cache)
 
+@inline function __check_mirk_boundary_trace(s::EvalSol{<:MIRKCache})
+    if s.cache.bc_coloring !== nothing
+        u = first(s.u)
+        if eltype(u) === jacobian_eltype(u, TracerSparsityDetector())
+            throw(ArgumentError("automatic MIRK boundary sparsity requires direct mesh values"))
+        end
+    end
+    return nothing
+end
+
 """
     EvalSol
 
@@ -217,6 +227,7 @@ function (s::EvalSol{C})(tval::Number) where {C <: MIRKCache}
     # Quick handle for the case where tval is at the boundary
     (tval == t[1]) && return first(u)
     (tval == t[end]) && return last(u)
+    __check_mirk_boundary_trace(s)
     z = zero(last(u))
     has_control = __has_control_variables(cache, length(z))
     length_z = __state_variable_count(cache, length(z))
@@ -252,6 +263,7 @@ function (s::EvalSol{C})(tvals::AbstractArray{<:Number}) where {C <: MIRKCache}
     for (i, tval) in enumerate(tvals)
         (tval == t[1]) && return first(u)
         (tval == t[end]) && return last(u)
+        __check_mirk_boundary_trace(s)
         ii = interval(t, tval)
         dt = mesh_dt[ii]
         τ = (tval - t[ii]) / dt
@@ -281,6 +293,7 @@ function (s::EvalSol{<:MIRKCache})(tval::Number, ::Type{Val{1}})
     if (at_start || tval == last(t)) &&
             cache.identity_mass &&
             isnothing(cache.singular_term) && !__has_control_variables(cache, cache.M)
+        __check_mirk_boundary_trace(s)
         # The boundary-only loss can run without updating the collocation stages.
         u, time = at_start ? (first(s.u), first(t)) : (last(s.u), last(t))
         i = at_start ? firstindex(cache.mesh_dt) : lastindex(cache.mesh_dt)
@@ -334,6 +347,7 @@ function __trace_endpoint_rhs(rhs::F, u) where {F}
 end
 
 function __interp_derivative(s::EvalSol{<:MIRKCache}, tval::Number)
+    __check_mirk_boundary_trace(s)
     (; t, cache) = s
     (; alg, stage, k_discrete, k_interp, mesh_dt) = cache
     z′ = zeros(typeof(tval), cache.M)

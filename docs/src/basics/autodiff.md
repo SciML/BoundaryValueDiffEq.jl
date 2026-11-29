@@ -19,16 +19,20 @@ In BoundaryValueDiffEq.jl, we require AD to obtain the Jacobian of the loss func
 
 ## Boundary sparsity in MIRK
 
-For a general `BVProblem`, MIRK uses a dense boundary Jacobian by default and keeps the
-collocation Jacobian structured. MIRK also uses the dense backend when
-`bc_diffmode` wraps a local sparsity tracer. A boundary callback can acquire dependencies
-as the trial state changes. For example, the derivative of `u′[1] * u[2]` with
-respect to `u[2]` vanishes at an initial trial with `u′[1] == 0`.
+For a general `BVProblem`, MIRK tries a global structural trace of the whole
+boundary callback and colors the resulting pattern. This also applies when
+`bc_diffmode` requests local tracing. The automatic trace supports direct mesh
+values and falls back to the selected dense backend when the callback needs
+primal values for control flow, queries derivatives, or uses cached stage
+interpolation. The trace assumes the callback's numerical operations are generic
+over the AD scalar type. The collocation Jacobian has its own structural pattern.
 
 For large boundary systems, supply a known structural pattern with
 `ADTypes.KnownJacobianSparsityDetector`. Include every entry that can become nonzero
 at any trial state. The rows are the boundary residuals, and the columns are the
-flattened mesh states, ordered by node. This example uses a fixed five-node mesh.
+flattened mesh states, ordered by node. A supplied pattern is tied to a fixed mesh.
+Adaptive refinement changes the Jacobian size, so set `adaptive = false` when
+supplying a fixed pattern. This example uses five mesh nodes.
 
 ```julia
 using BoundaryValueDiffEqMIRK

@@ -89,3 +89,32 @@ function __mirk_sparse_block(J)
     copyto!(nonzeros(block), vec(J))
     return block
 end
+
+# Use a global trace of the whole callback. A local trace can omit dependencies
+# created by zero factors or branches when the prepared Jacobian is reused.
+function __mirk_bc_diffmode(cache::MIRKCache{iip}, loss_bc, resid_bc, y) where {iip}
+    (; bc_coloring, p, alg) = cache
+    (; bc_diffmode) = alg.jac_alg
+    if bc_coloring === nothing || !__needs_diffcache(alg.jac_alg)
+        return bc_diffmode
+    end
+
+    detector = TracerSparsityDetector()
+    pattern = try
+        if iip
+            loss! = @closure (r, u) -> loss_bc(r, u, p)
+            ADTypes.jacobian_sparsity(loss!, resid_bc, y, detector)
+        else
+            loss = @closure u -> loss_bc(u, p)
+            ADTypes.jacobian_sparsity(loss, y, detector)
+        end
+    catch err
+        err isa Union{InterruptException, OutOfMemoryError, StackOverflowError} && rethrow()
+        return bc_diffmode
+    end
+
+    return AutoSparse(
+        bc_diffmode; sparsity_detector = ADTypes.KnownJacobianSparsityDetector(pattern),
+        coloring_algorithm = bc_coloring
+    )
+end

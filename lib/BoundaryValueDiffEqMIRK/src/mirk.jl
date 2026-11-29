@@ -13,6 +13,7 @@
     problem_type               # StandardBVProblem
     p                          # Parameters
     alg                        # MIRK methods
+    bc_coloring                # Coloring for automatically traced boundary conditions
     TU                         # MIRK Tableau
     ITU                        # MIRK Interpolation Tableau
     f_prototype
@@ -59,9 +60,11 @@ function SciMLBase.__init(
     verbose_spec = _process_verbose_param(verbose)
     jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
     bc_diffmode = jac_alg.bc_diffmode
+    bc_coloring = nothing
     if prob.problem_type isa StandardBVProblem && bc_diffmode isa AutoSparse &&
             ADTypes.sparsity_detector(bc_diffmode) isa TracerLocalSparsityDetector
-        # A boundary callback can acquire dependencies as the trial state changes.
+        # Keep the dense backend for callbacks without a global structural pattern.
+        bc_coloring = __default_coloring_algorithm(bc_diffmode)
         @set! jac_alg.bc_diffmode = get_dense_ad(bc_diffmode)
     end
     @set! alg.jac_alg = jac_alg
@@ -275,7 +278,7 @@ function SciMLBase.__init(
     __check_dae_adaptivity(algebraic_indices, adaptive)
 
     return MIRKCache{iip, T, use_both, typeof(diffcache), tune_parameters}(
-        alg_order(alg), stage, N, size(u0), f, mass_matrix, identity_mass, algebraic_indices, bc, prob_, prob.problem_type, prob.p, alg,
+        alg_order(alg), stage, N, size(u0), f, mass_matrix, identity_mass, algebraic_indices, bc, prob_, prob.problem_type, prob.p, alg, bc_coloring,
         TU, ITU, f_prototype, bcresid_prototype, mesh, mesh_dt, k_discrete, k_interp, y,
         y₀, y₀_flat, residual, fᵢ_cache, fᵢ₂_cache, collocation_cache, errors,
         new_stages, resid₁_size, prob.singular_term, nlsolve_kwargs, optimize_kwargs,
@@ -636,10 +639,10 @@ function __construct_problem(
     ) where {iip, T, UB, DC, tune_parameters, BC, C, LF}
     (; jac_alg) = cache.alg
     (; f_prototype, bcresid_prototype, prob) = cache
-    (; bc_diffmode) = jac_alg
     N = length(cache.mesh)
 
     resid_bc = bcresid_prototype
+    bc_diffmode = __mirk_bc_diffmode(cache, loss_bc, resid_bc, y)
     L = length(resid_bc)
     L_f_prototype = length(f_prototype)
     resid_collocation = safe_similar(y, L_f_prototype * (N - 1))
@@ -728,10 +731,10 @@ function __construct_problem(
     ) where {iip, T, UB, DC, tune_parameters, BC, C, LF}
     (; jac_alg) = cache.alg
     (; f_prototype, bcresid_prototype, prob) = cache
-    (; bc_diffmode) = jac_alg
     N = length(cache.mesh)
 
     resid_bc = bcresid_prototype
+    bc_diffmode = __mirk_bc_diffmode(cache, loss_bc, resid_bc, y)
     L = length(resid_bc)
     resid_collocation = safe_similar(y, cache.M * (N - 1))
     resid_prototype = vcat(resid_bc, resid_collocation)
