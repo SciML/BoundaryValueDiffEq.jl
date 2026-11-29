@@ -170,8 +170,20 @@ function (s::EvalSol{C})(tval::Number) where {C <: MIRKCache}
     return z
 end
 
-function (s::EvalSol{C})(tval::Number, T::Type{Val{1}}) where {C <: MIRKCache}
+function (s::EvalSol{C})(tval::Number, ::Type{Val{1}}) where {iip, C <: MIRKCache{iip}}
     (; t, u, cache) = s
+    at_start = tval == first(t)
+    if at_start || tval == last(t)
+        # The boundary-only loss can run without updating the collocation stages.
+        state, time = at_start ? (first(u), first(t)) : (last(u), last(t))
+        if iip
+            slope = similar(state)
+            cache.f(vec(slope), vec(state), cache.p, time)
+            return slope
+        end
+        return reshape(cache.f(vec(state), cache.p, time), size(state))
+    end
+
     (; alg, stage, k_discrete, mesh_dt) = cache
     z′ = zero(last(u))
     ii = interval(t, tval)
