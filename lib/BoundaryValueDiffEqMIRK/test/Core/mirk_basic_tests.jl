@@ -100,6 +100,60 @@ end
     end
 end
 
+@testset "MIRK optimization derivative structure" begin
+    using ADTypes: AutoForwardDiff, KnownHessianSparsityDetector
+    using DifferentiationInterface: SecondOrder
+    using OptimizationIpopt
+    using SparseArrays: nzrange, rowvals, sparse
+
+    zero_dynamics!(du, u, p, t) = fill!(du, 0)
+    pair = SecondOrder(AutoForwardDiff(; chunksize = 1), AutoForwardDiff())
+    sparse_pair = AutoSparse(
+        pair; sparsity_detector = KnownHessianSparsityDetector(sparse(trues(6, 6)))
+    )
+    optimize = IpoptOptimizer(; hessian_approximation = "exact")
+
+    @testset "Hessian detector on the collocation backend" begin
+        boundary!(resid, u, p, t) = (resid[1] = u(0.0)[1] - 1.5)
+        function cost(u, p)
+            x, y = u(0.0)
+            return x^2 + max(y - 1, 0)^4 - 13.5y
+        end
+        prob = BVProblem(
+            BVPFunction(zero_dynamics!, boundary!; cost, bcresid_prototype = zeros(1)),
+            [1.5, 0.5], (0.0, 1.0); lb = [-Inf, -Inf], ub = [Inf, 3.0]
+        )
+        jac_alg = BVPJacobianAlgorithm(; bc_diffmode = AutoForwardDiff(), nonbc_diffmode = sparse_pair)
+        sol = solve(prob, MIRK4(; jac_alg, optimize); dt = 0.5, adaptive = false)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(u -> u ≈ [1.5, 2.5], sol.u)
+
+        opt_sol = sol.original
+        opt_cache = opt_sol.cache
+        hess = float.(opt_cache.f.lag_hess_prototype)
+        opt_cache.f.lag_h(hess, opt_sol.u, 1.0, zeros(length(opt_cache.ucons)))
+        @test hess[2, 2] ≈ 27.0
+    end
+
+    @testset "Boundary Jacobian with an initially zero derivative" begin
+        function boundary!(resid, u, p, t)
+            x, y = u(0.0)
+            return resid[1] = x + y^2 - 7.75
+        end
+        cost(u, p) = (u(0.0)[2] - 2.5)^2
+        prob = BVProblem(
+            BVPFunction(zero_dynamics!, boundary!; cost, bcresid_prototype = zeros(1)),
+            [7.75, 0.0], (0.0, 1.0)
+        )
+        jac_alg = BVPJacobianAlgorithm(sparse_pair)
+        sol = solve(prob, MIRK4(; jac_alg, optimize); dt = 0.5, adaptive = false)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(u -> u ≈ [1.5, 2.5], sol.u)
+        prototype = sol.original.cache.f.cons_jac_prototype
+        @test 1 in rowvals(prototype)[nzrange(prototype, 2)]
+    end
+end
+
 for order in (2, 3, 4, 5, 6)
     s = Symbol("MIRK$(order)")
     @eval mirk_solver(::Val{$order}, args...; kwargs...) = $(s)(args...; kwargs...)
