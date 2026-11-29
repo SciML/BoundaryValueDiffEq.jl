@@ -402,6 +402,16 @@ function __perform_mirk_iteration(cache::MIRKCache, abstol, adaptive::Bool, cont
 end
 
 # Constructing the Nonlinear Problem
+@inline __mirk_first_order_ad(ad) = ad
+@inline __mirk_first_order_ad(ad::DI.SecondOrder) = DI.inner(ad)
+@inline function __mirk_first_order_ad(ad::AutoSparse{<:DI.SecondOrder})
+    return AutoSparse(
+        DI.inner(get_dense_ad(ad));
+        sparsity_detector = __default_sparsity_detector(ad),
+        coloring_algorithm = __default_coloring_algorithm(ad)
+    )
+end
+
 function __construct_problem(cache::MIRKCache{iip}, y::AbstractVector, y₀::AbstractVectorOfArray) where {iip}
     constraint = (!isnothing(cache.prob.f.inequality)) ||
         (!isnothing(cache.prob.f.equality)) ||
@@ -479,7 +489,13 @@ function __construct_problem(
         )
     end
 
-    return __construct_problem(cache, y, loss_bc, loss_collocation, loss, pt, constraint)
+    # Keep the user's full second-order backend in cache.alg for Hessian construction.
+    jacobian_alg = BVPJacobianAlgorithm(
+        __mirk_first_order_ad(jac_alg.bc_diffmode),
+        __mirk_first_order_ad(jac_alg.nonbc_diffmode),
+        __mirk_first_order_ad(jac_alg.diffmode)
+    )
+    return __construct_problem(cache, y, loss_bc, loss_collocation, loss, pt, constraint, jacobian_alg)
 end
 
 @views function __mirk_loss!(
@@ -621,9 +637,8 @@ end
 
 function __construct_problem(
         cache::MIRKCache{iip, T, UB, DC, tune_parameters}, y, loss_bc::BC, loss_collocation::C, loss::LF,
-        ::StandardBVProblem, constraint::Val{true}
+        ::StandardBVProblem, constraint::Val{true}, jac_alg
     ) where {iip, T, UB, DC, tune_parameters, BC, C, LF}
-    (; jac_alg) = cache.alg
     (; f_prototype, bcresid_prototype, prob) = cache
     (; bc_diffmode) = jac_alg
     N = length(cache.mesh)
@@ -713,9 +728,8 @@ end
 # Dispatch for problems with constraints
 function __construct_problem(
         cache::MIRKCache{iip, T, UB, DC, tune_parameters}, y, loss_bc::BC, loss_collocation::C, loss::LF,
-        ::StandardBVProblem, constraint::Val{false}
+        ::StandardBVProblem, constraint::Val{false}, jac_alg
     ) where {iip, T, UB, DC, tune_parameters, BC, C, LF}
-    (; jac_alg) = cache.alg
     (; f_prototype, bcresid_prototype, prob) = cache
     (; bc_diffmode) = jac_alg
     N = length(cache.mesh)
@@ -880,9 +894,8 @@ end
 
 function __construct_problem(
         cache::MIRKCache{iip, T, UB, DC, tune_parameters}, y, loss_bc::BC, loss_collocation::C, loss::LF,
-        ::TwoPointBVProblem, constraint::Val{true}
+        ::TwoPointBVProblem, constraint::Val{true}, jac_alg
     ) where {iip, T, UB, DC, tune_parameters, BC, C, LF}
-    (; jac_alg) = cache.alg
     (; f_prototype, bcresid_prototype, prob) = cache
     N = length(cache.mesh)
     L_f_prototype = length(f_prototype)
@@ -948,9 +961,8 @@ end
 
 function __construct_problem(
         cache::MIRKCache{iip, T, UB, DC, tune_parameters}, y, loss_bc::BC, loss_collocation::C, loss::LF,
-        ::TwoPointBVProblem, constraint::Val{false}
+        ::TwoPointBVProblem, constraint::Val{false}, jac_alg
     ) where {iip, T, UB, DC, tune_parameters, BC, C, LF}
-    (; jac_alg) = cache.alg
     (; f_prototype, bcresid_prototype, prob) = cache
     N = length(cache.mesh)
 

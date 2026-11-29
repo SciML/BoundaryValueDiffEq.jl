@@ -101,7 +101,6 @@ end
 @inline __optimization_hessian_ad(ad) = SecondOrder(ad, ad)
 @inline __optimization_hessian_ad(ad::SecondOrder) = ad
 @inline __optimization_hessian_ad(ad::AutoZygote) = SecondOrder(AutoForwardDiff(), ad)
-@inline __optimization_hessian_ad(ad::AutoSymbolics) = ad
 @inline __optimization_hessian_ad(ad::SciMLBase.NoAD) = ad
 
 # Let OptimizationBase warn when it falls back to a finite-difference Hessian.
