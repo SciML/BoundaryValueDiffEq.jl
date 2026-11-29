@@ -34,6 +34,7 @@ flattened mesh states, ordered by node. This example uses a fixed five-node mesh
 using BoundaryValueDiffEqMIRK
 using ADTypes: KnownJacobianSparsityDetector
 using SparseArrays: sparse
+using SparseMatrixColorings: GreedyColoringAlgorithm
 
 f(u, p, t) = 2 .* u
 function bc(sol, p, t)
@@ -45,7 +46,9 @@ end
 prob = BVProblem(f, bc, [0.0, 1.0], (0.0, 1.0))
 pattern = sparse([1, 2, 2], [1, 1, 2], trues(3), 2, 10)
 mode = AutoSparse(
-    AutoForwardDiff(); sparsity_detector = KnownJacobianSparsityDetector(pattern)
+    AutoForwardDiff();
+    sparsity_detector = KnownJacobianSparsityDetector(pattern),
+    coloring_algorithm = GreedyColoringAlgorithm(),
 )
 alg = MIRK4(jac_alg = BVPJacobianAlgorithm(; bc_diffmode = mode))
 sol = solve(prob, alg; dt = 0.25, adaptive = false)
