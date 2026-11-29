@@ -1,11 +1,11 @@
-using ADTypes: AutoFiniteDiff, AutoForwardDiff, AutoSparse
+using ADTypes: AutoFiniteDiff, AutoForwardDiff, AutoSparse, KnownJacobianSparsityDetector
 import BoundaryValueDiffEqMIRK as MIRK
 using BoundaryValueDiffEqCore: BVPJacobianAlgorithm
 using ForwardDiff: Dual
 using LinearAlgebra: Diagonal, I
 using SciMLBase: BVPFunction, BVProblem, init, solve, successful_retcode
 using SparseArrays: nnz, sparse
-using SparseConnectivityTracer: TracerSparsityDetector
+using SparseConnectivityTracer: TracerLocalSparsityDetector, TracerSparsityDetector
 using StaticArrays: MVector
 using Test
 
@@ -351,4 +351,62 @@ end
             @test [only(first(sol.u)), only(last(sol.u))] ≈ [1, 2]
         end
     end
+end
+
+@testset "Prepared boundary Jacobian includes dependencies that appear later" begin
+    rhs(u, p, t) = 2 .* u
+    function bc(sol, p, t)
+        t0 = first(t)
+        u = sol(t0)
+        return [u[1] - 1, sol(t0, Val{1})[1] * u[2] - 1]
+    end
+
+    dt = 0.25
+    initial = [0.0, 1.0]
+    prob = BVProblem(rhs, bc, initial, (0.0, 1.0))
+    pattern = sparse([1, 2, 2], [1, 1, 2], trues(3), 2, 10)
+    known = AutoSparse(AutoForwardDiff(); sparsity_detector = KnownJacobianSparsityDetector(pattern))
+    local_trace = AutoSparse(AutoForwardDiff(); sparsity_detector = TracerLocalSparsityDetector())
+    for (label, alg) in (
+            ("default", MIRK.MIRK4()),
+            ("known pattern", MIRK.MIRK4(jac_alg = BVPJacobianAlgorithm(; bc_diffmode = known))),
+            ("local detector", MIRK.MIRK4(jac_alg = BVPJacobianAlgorithm(; bc_diffmode = local_trace))),
+        )
+        @testset "$label" begin
+            cache = init(prob, alg; dt, adaptive = false)
+            trait = MIRK.__cache_trait(cache.alg.jac_alg)
+            loss = x -> MIRK.__mirk_loss_bc(
+                x, cache.p, cache.problem_type, cache.bc, cache.y, cache.mesh, cache, trait
+            )
+            trial = repeat(initial, length(cache.mesh))
+            mode = cache.alg.jac_alg.bc_diffmode
+            prep = MIRK.DI.prepare_jacobian(loss, mode, trial)
+            trial[1] = 1.0
+            jac = MIRK.DI.jacobian(loss, prep, mode, trial)
+            @test jac == sparse([1, 2, 2], [1, 1, 2], [1.0, 2.0, 2.0], 2, length(trial))
+
+            sol = solve(prob, alg; dt, adaptive = false, nlsolve_kwargs = (; maxiters = 20))
+            @test successful_retcode(sol)
+            @test first(sol.u) ≈ [1.0, 0.5]
+        end
+    end
+end
+
+@testset "Prepared value-boundary Jacobian follows a trial-dependent branch" begin
+    rhs(u, p, t) = 0.0
+    function bc(sol, p, t)
+        u = sol(first(t))
+        return [u[1] - 1, u[1] > 0 ? u[2] - 2 : u[1] - 1]
+    end
+    prob = BVProblem(rhs, bc, [0.0, 1.0], (0.0, 1.0))
+    cache = init(prob, MIRK.MIRK4(); dt = 0.5, adaptive = false)
+    trait = MIRK.__cache_trait(cache.alg.jac_alg)
+    loss = x -> MIRK.__mirk_loss_bc(
+        x, cache.p, cache.problem_type, cache.bc, cache.y, cache.mesh, cache, trait
+    )
+    trial = repeat(prob.u0, length(cache.mesh))
+    mode = cache.alg.jac_alg.bc_diffmode
+    prep = MIRK.DI.prepare_jacobian(loss, mode, trial)
+    trial[1] = 1.0
+    @test MIRK.DI.jacobian(loss, prep, mode, trial) == sparse([1, 2], [1, 2], ones(2), 2, length(trial))
 end
