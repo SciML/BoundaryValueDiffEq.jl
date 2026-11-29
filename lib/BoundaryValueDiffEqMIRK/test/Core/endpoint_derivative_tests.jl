@@ -1,10 +1,10 @@
-@testitem "MIRK boundary callback endpoint derivatives" begin
-    using ADTypes: AutoFiniteDiff
-    import BoundaryValueDiffEqMIRK as MIRK
-    using BoundaryValueDiffEqCore: BVPJacobianAlgorithm
-    using SciMLBase: BVProblem, init, solve, successful_retcode
-    using Test
+using ADTypes: AutoFiniteDiff
+import BoundaryValueDiffEqMIRK as MIRK
+using BoundaryValueDiffEqCore: BVPJacobianAlgorithm
+using SciMLBase: BVProblem, init, solve, successful_retcode
+using Test
 
+@testset "MIRK boundary callback endpoint derivatives" begin
     for alg in (MIRK.MIRK2(), MIRK.MIRK3(), MIRK.MIRK4(), MIRK.MIRK5(), MIRK.MIRK6())
         @testset "Unit slopes with $(nameof(typeof(alg)))" begin
             unit_rhs!(du, u, p, t) = (du[1] = 1)
