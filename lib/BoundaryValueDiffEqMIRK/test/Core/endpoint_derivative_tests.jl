@@ -142,6 +142,22 @@ end
     end
 end
 
+@testset "Endpoint slope honors the RHS finite-difference step" begin
+    square_rhs(u, p, t) = u .^ 2
+    value_bc(sol, p, t) = sol(0.0)
+    prob = BVProblem(square_rhs, value_bc, [2.0], (0.0, 1.0))
+    bc_diffmode = AutoForwardDiff()
+    nonbc_diffmode = AutoFiniteDiff(; relstep = 0.0, absstep = 0.25)
+    jac_alg = BVPJacobianAlgorithm(; bc_diffmode, nonbc_diffmode)
+    cache = init(prob, MIRK.MIRK4(; jac_alg); dt = 0.25, adaptive = false)
+    function endpoint_slope(x)
+        sol = MIRK.EvalSol(fill(x, length(cache.mesh)), cache.mesh, cache)
+        return sol(0.0, Val{1})
+    end
+    slope_jac = MIRK.DI.jacobian(endpoint_slope, bc_diffmode, [2.0])
+    @test only(slope_jac) ≈ (2.25^2 - 2.0^2) / 0.25
+end
+
 @testset "Time-dependent endpoint and polynomial derivatives" begin
     rhs(u, p, t) = [p + 2t]
     bc(sol, p, t) = [sol(first(t))[1]]
@@ -153,7 +169,8 @@ end
                 for (i, dt) in enumerate(cache.mesh_dt)
                     k = cache.k_discrete[i]
                     discrete = k isa AbstractMatrix ? k : k.du
-                    discrete[1, :] .= prob.p .+ 2 .* (cache.mesh[i] .+ dt .* cache.TU.c)
+                    c = @view cache.TU.c[1:cache.stage]
+                    discrete[1, :] .= prob.p .+ 2 .* (cache.mesh[i] .+ dt .* c)
                     cache.k_interp.u[i][1, :] .= prob.p .+ 2 .* (cache.mesh[i] .+ dt .* cache.ITU.c_star)
                 end
                 sol = MIRK.EvalSol([[3t + t^2] for t in cache.mesh], cache.mesh, cache)
