@@ -3,6 +3,42 @@ using Test
 
 using BoundaryValueDiffEqMIRK
 
+@testset "Finite-difference Hessian fallback warning" begin
+    using ADTypes: KnownHessianSparsityDetector
+    using OptimizationIpopt
+    using SparseArrays: sparse
+
+    function zero_dynamics!(du, u, p, t)
+        return fill!(du, 0)
+    end
+    function fixed_boundary!(resid, u, p, t)
+        resid .= u(0.0) .- (1.5, 2.5)
+        return nothing
+    end
+    function cubic_cost(u, p)
+        x, y = u(0.0)
+        return x^3 + x * y + 3 * y^2
+    end
+    prob = BVProblem(
+        BVPFunction(zero_dynamics!, fixed_boundary!; cost = cubic_cost),
+        [1.5, 2.5], (0.0, 1.0)
+    )
+    fd = AutoFiniteDiff()
+    # Use a dense Hessian pattern for the two states at three mesh points.
+    hessian_sparsity = KnownHessianSparsityDetector(sparse(trues(6, 6)))
+    jac_alg = BVPJacobianAlgorithm(
+        AutoSparse(fd; sparsity_detector = hessian_sparsity);
+        bc_diffmode = fd, nonbc_diffmode = fd
+    )
+    alg = MIRK4(; jac_alg, optimize = IpoptOptimizer(; hessian_approximation = "exact"))
+
+    sol = @test_logs (:warn, r"missing_second_order_ad") match_mode = :any solve(
+        prob, alg; dt = 0.5, adaptive = false
+    )
+    @test SciMLBase.successful_retcode(sol)
+    @test all(u -> u ≈ [1.5, 2.5], sol.u)
+end
+
 for order in (2, 3, 4, 5, 6)
     s = Symbol("MIRK$(order)")
     @eval mirk_solver(::Val{$order}, args...; kwargs...) = $(s)(args...; kwargs...)
