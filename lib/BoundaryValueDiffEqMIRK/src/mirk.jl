@@ -357,7 +357,10 @@ function __perform_mirk_iteration(cache::MIRKCache, abstol, adaptive::Bool, cont
     error_norm = 2 * abstol
 
     if !adaptive
-        SciMLBase.successful_retcode(sol_nlprob) && interp_setup!(cache)
+        # Interpolation stage setup expects an RHS entry for every unknown.
+        if SciMLBase.successful_retcode(sol_nlprob) && !__has_control_variables(cache, cache.M)
+            interp_setup!(cache)
+        end
         return sol_nlprob, sol_nlprob.retcode, error_norm
     end
 
