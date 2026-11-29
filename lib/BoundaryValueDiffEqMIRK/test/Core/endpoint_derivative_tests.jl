@@ -2,7 +2,9 @@ using ADTypes: AutoFiniteDiff, AutoForwardDiff, AutoSparse
 import BoundaryValueDiffEqMIRK as MIRK
 using BoundaryValueDiffEqCore: BVPJacobianAlgorithm
 using ForwardDiff: Dual
+using LinearAlgebra: Diagonal, I
 using SciMLBase: BVPFunction, BVProblem, init, solve, successful_retcode
+using SparseArrays: nnz, sparse
 using SparseConnectivityTracer: TracerSparsityDetector
 using Test
 
@@ -226,5 +228,82 @@ end
         value_bc!(res, sol, p, t) = (res[1] = only(sol(first(t))) - 1.0)
         check_unit_slope(stage_rhs!, value_bc!, [1.5], MIRK.MIRK4())
         check_unit_slope(stage_rhs!, endpoint_bc!, [1.5], MIRK.MIRK4())
+    end
+end
+
+@testset "Signed endpoint zeros in boundary sparsity tracing" begin
+    rhs(u, p, t) = [-0.0, 0.0]
+    typed_rhs(u::AbstractVector{<:Union{Float64, Dual}}, p, t) = rhs(u, p, t)
+
+    function branch_bc(sol, p, t)
+        left, right = first(t), last(t)
+        slope = sol(left, Val{1})[1]
+        value = atan(slope, -1.0) < 0 ? sol(left)[1] : sol(right)[2]
+        return [value - 1.0, sol(right)[2] - 2.0]
+    end
+
+    for f in (rhs, typed_rhs)
+        @testset "$(nameof(f))" begin
+            prob = BVProblem(f, branch_bc, [0.5, 0.5], (0.0, 1.0))
+            sol = solve(prob, MIRK.MIRK4(); dt = 0.25, adaptive = false, nlsolve_kwargs = (; maxiters = 5))
+            @test successful_retcode(sol)
+            @test first(sol.u) ≈ [1.0, 2.0]
+            @test last(sol.u) ≈ [1.0, 2.0]
+        end
+    end
+end
+
+@testset "Endpoint RHS times match collocation promotion" begin
+    rhs(u, p, t::Float64) = [p + t]
+    rhs!(du, u, p, t::Float64) = (du[1] = p + t)
+
+    function bc(sol, p, t)
+        left, right = first(t), last(t)
+        return [only(sol(left)) + only(sol(left, Val{1})) + only(sol(right, Val{1})) - 4.5]
+    end
+    bc!(du, sol, p, t) = copyto!(du, bc(sol, p, t))
+
+    for (f, boundary) in ((rhs, bc), (rhs!, bc!))
+        @testset "$(nameof(f))" begin
+            prob = BVProblem(f, boundary, [0.5], (0.25f0, 1.25f0), 1.0)
+            sol = solve(prob, MIRK.MIRK4(); dt = 0.25f0, adaptive = false)
+            @test successful_retcode(sol)
+            @test [only(first(sol.u)), only(last(sol.u))] ≈ [1.0, 2.75]
+        end
+    end
+end
+
+@testset "Constant endpoint RHS preserves boundary sparsity" begin
+    n = 128
+    rhs(u, p, t) = 0.0
+    bc(sol, p, t) = sol(first(t)) .+ sol(first(t), Val{1}) .- 1
+    global_bc = AutoSparse(AutoForwardDiff(); sparsity_detector = TracerSparsityDetector())
+    for jac_alg in (BVPJacobianAlgorithm(), BVPJacobianAlgorithm(; bc_diffmode = global_bc))
+        @testset "$(jac_alg.bc_diffmode)" begin
+            prob = BVProblem(rhs, bc, zeros(n), (0.0, 1.0))
+            cache = init(prob, MIRK.MIRK4(; jac_alg); dt = 0.5, adaptive = false)
+            trait = MIRK.__cache_trait(cache.alg.jac_alg)
+            loss = x -> MIRK.__mirk_loss_bc(
+                x, cache.p, cache.problem_type, cache.bc, cache.y, cache.mesh, cache, trait
+            )
+            trial = zeros(n * length(cache.mesh))
+            jac = MIRK.DI.jacobian(loss, cache.alg.jac_alg.bc_diffmode, trial)
+            @test jac == sparse(1:n, 1:n, ones(n), n, length(trial))
+            @test nnz(jac) == n
+        end
+    end
+end
+
+@testset "Derivative boundaries with identity mass matrices" begin
+    rhs(u, p, t) = 2 .* u
+    bc(sol, p, t) = sol(first(t), Val{1}) .- 2
+    for mass_matrix in (I, Matrix{Float64}(I, 1, 1), Diagonal(ones(1)))
+        @testset "$(typeof(mass_matrix))" begin
+            prob = BVProblem(BVPFunction(rhs, bc; mass_matrix), [0.5], (0.0, 1.0))
+            sol = solve(prob, MIRK.MIRK4(); dt = 0.125, adaptive = false)
+            @test successful_retcode(sol)
+            @test only(first(sol.u)) ≈ 1.0
+            @test only(last(sol.u)) ≈ exp(2) rtol = 3.0e-5
+        end
     end
 end
