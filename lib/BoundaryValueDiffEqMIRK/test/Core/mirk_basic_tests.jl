@@ -608,6 +608,49 @@ end
     @test sol(0.0, Val{1})[1] ≈ 2.0
 end
 
+@testset "Fixed-mesh MIRK dense output" begin
+    tspan = (0.0, 1.0)
+    function f!(du, u, p, t)
+        du[1] = p[1] * t
+        du[2] = p[2]
+        return nothing
+    end
+    function left!(res, u, p)
+        res[1] = u[1] - 1
+        return res[2] = u[2] - 3
+    end
+    function right!(res, u, p)
+        res[1] = u[1] - 2
+        return res[2] = u[2] - 2
+    end
+    p = [1.0, -0.5]
+    ode = SciMLBase.ODEProblem(f!, [1.0, 3.0], tspan, p)
+    ts = [0.0, 0.2, 0.6, 1.0]
+    guess = SciMLBase.build_solution(ode, nothing, ts, [[1 + t^2 / 2, 3 - t / 2] for t in ts])
+    tuned = TwoPointBVProblem(
+        f!, (left!, right!), guess, tspan, p;
+        bcresid_prototype = (zeros(2), zeros(2)), tune_parameters = true
+    )
+
+    left_first!(res, u, p) = (res[1] = u[1] - 1)
+    right_second!(res, u, p) = (res[1] = u[2] - 2)
+    untuned = TwoPointBVProblem(
+        f!, (left_first!, right_second!), [1.0, 3.0], tspan, [2.0, -1.0];
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+
+    @testset "$label" for (label, prob, kwargs) in (
+            ("Tuned ODESolution guess", tuned, (;)),
+            ("Untuned array guess", untuned, (; dt = 0.2)),
+        )
+        sol = solve(prob, MIRK4(); adaptive = false, kwargs...)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.prob.p ≈ [2.0, -1.0]
+        @test sol(0.75) ≈ [1.5625, 2.25]
+        @test sol(0.75, Val{1}) ≈ [1.5, -1.0]
+    end
+end
+
 @testset "Test unknown parameters estimation with SciMLStructures" begin
     using BoundaryValueDiffEqMIRK, SciMLStructures, OptimizationIpopt
 

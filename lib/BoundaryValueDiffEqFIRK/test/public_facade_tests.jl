@@ -1,4 +1,4 @@
-using BoundaryValueDiffEqFIRK: RadauIIa5
+using BoundaryValueDiffEqFIRK: AutoFiniteDiff, BVPJacobianAlgorithm, RadauIIa5
 using SciMLBase: ODEProblem, ReturnCode, TwoPointBVProblem, build_solution, init, remake, solve
 using Test
 
@@ -104,12 +104,22 @@ end
 
         ts = [0.0, 0.25, 0.5, 1.0]
         valid_guess = build_solution(ode, nothing, ts, [[1 + t] for t in ts])
-        sol = solve(remake(bvp; u0 = valid_guess), alg)
+        valid_bvp = remake(bvp; u0 = valid_guess)
+        sol = solve(valid_bvp, alg)
         @test sol.retcode == ReturnCode.Success
         @test sol.prob.p ≈ [2.0]
         @testset "Interpolation at $t" for t in (0.0, 0.125, 1.0)
             @test sol(t) ≈ [1 + 2t]
             @test sol(t, Val{1}) ≈ [2.0]
+        end
+
+        @testset "Finite-difference interpolation" begin
+            fd_alg = RadauIIa5(; nested_nlsolve = nested, jac_alg = BVPJacobianAlgorithm(AutoFiniteDiff()))
+            fd_sol = solve(valid_bvp, fd_alg)
+            @test fd_sol.retcode == ReturnCode.Success
+            @test fd_sol.prob.p ≈ [2.0]
+            @test fd_sol(0.125) ≈ [1.25]
+            @test fd_sol(0.125, Val{1}) ≈ [2.0]
         end
     end
 end

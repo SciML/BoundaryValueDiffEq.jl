@@ -90,9 +90,9 @@ end
 end
 
 @inline function interpolant!(
-        z::AbstractArray, cache::FIRKCacheNested{iip, T},
+        z::AbstractArray, cache::FIRKCacheNested{iip, T, DC},
         t, mesh, mesh_dt, ::Type{Val{0}}
-    ) where {iip, T}
+    ) where {iip, T, DC}
     (; f, ITU, nest_prob, alg) = cache
     (; q_coeff) = ITU
 
@@ -108,8 +108,9 @@ end
     nest_nlsolve_alg = __concrete_solve_algorithm(nest_prob, alg.nlsolve)
     nestprob_p = zeros(T, cache.M + 2)
 
-    yᵢ = copy(cache.y[j].du)
-    yᵢ₊₁ = copy(cache.y[j + 1].du)
+    trait = DC()
+    yᵢ = copy(_collocation_tmp(cache.y[j], z, trait))
+    yᵢ₊₁ = copy(_collocation_tmp(cache.y[j + 1], z, trait))
 
     if iip
         dyᵢ = similar(yᵢ)
@@ -137,9 +138,9 @@ end
 end
 
 @inline function interpolant!(
-        dz::AbstractArray, cache::FIRKCacheNested{iip, T},
+        dz::AbstractArray, cache::FIRKCacheNested{iip, T, DC},
         t, mesh, mesh_dt, ::Type{Val{1}}
-    ) where {iip, T}
+    ) where {iip, T, DC}
     (; f, ITU, nest_prob, alg) = cache
     (; q_coeff) = ITU
 
@@ -155,8 +156,9 @@ end
     nest_nlsolve_alg = __concrete_solve_algorithm(nest_prob, alg.nlsolve)
     nestprob_p = zeros(T, cache.M + 2)
 
-    yᵢ = copy(cache.y[j].du)
-    yᵢ₊₁ = copy(cache.y[j + 1].du)
+    trait = DC()
+    yᵢ = copy(_collocation_tmp(cache.y[j], dz, trait))
+    yᵢ₊₁ = copy(_collocation_tmp(cache.y[j + 1], dz, trait))
 
     if iip
         dyᵢ = similar(yᵢ)
@@ -234,9 +236,9 @@ end
 end
 
 @inline function interpolant!(
-        z::AbstractArray, cache::FIRKCacheExpand{iip},
+        z::AbstractArray, cache::FIRKCacheExpand{iip, T, DC},
         t, mesh, mesh_dt, ::Type{Val{0}}
-    ) where {iip}
+    ) where {iip, T, DC}
     j = interval(mesh, t)
     h = mesh_dt[j]
     lf = (length(cache.y₀.u) - 1) / (length(cache.y) - 1)
@@ -249,12 +251,12 @@ end
     (; f, M, stage, p, ITU) = cache
     (; q_coeff) = ITU
 
-    K = safe_similar(cache.y[1].du, M, stage)
-
+    trait = DC()
     ctr_y = (j - 1) * (stage + 1) + 1
 
-    yᵢ = cache.y[ctr_y].du
-    yᵢ₊₁ = cache.y[ctr_y + stage + 1].du
+    yᵢ = _collocation_tmp(cache.y[ctr_y], z, trait)
+    yᵢ₊₁ = _collocation_tmp(cache.y[ctr_y + stage + 1], z, trait)
+    K = safe_similar(yᵢ, M, stage)
 
     if iip
         dyᵢ = similar(yᵢ)
@@ -269,7 +271,7 @@ end
 
     # Load interpolation residual
     for jj in 1:stage
-        K[:, jj] = cache.y[ctr_y + jj].du
+        K[:, jj] = _collocation_tmp(cache.y[ctr_y + jj], z, trait)
     end
 
     z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, K) # Evaluate q(x) at midpoints
@@ -279,9 +281,9 @@ end
 end
 
 @inline function interpolant!(
-        dz::AbstractArray, cache::FIRKCacheExpand{iip},
+        dz::AbstractArray, cache::FIRKCacheExpand{iip, T, DC},
         t, mesh, mesh_dt, ::Type{Val{1}}
-    ) where {iip}
+    ) where {iip, T, DC}
     j = interval(mesh, t)
     h = mesh_dt[j]
     lf = (length(cache.y₀.u) - 1) / (length(cache.y) - 1)
@@ -294,12 +296,12 @@ end
     (; f, M, stage, p, ITU) = cache
     (; q_coeff) = ITU
 
-    K = safe_similar(cache.y[1].du, M, stage)
-
+    trait = DC()
     ctr_y = (j - 1) * (stage + 1) + 1
 
-    yᵢ = cache.y[ctr_y].du
-    yᵢ₊₁ = cache.y[ctr_y + stage + 1].du
+    yᵢ = _collocation_tmp(cache.y[ctr_y], dz, trait)
+    yᵢ₊₁ = _collocation_tmp(cache.y[ctr_y + stage + 1], dz, trait)
+    K = safe_similar(yᵢ, M, stage)
 
     if iip
         dyᵢ = similar(yᵢ)
@@ -314,7 +316,7 @@ end
 
     # Load interpolation residual
     for jj in 1:stage
-        K[:, jj] = cache.y[ctr_y + jj].du
+        K[:, jj] = _collocation_tmp(cache.y[ctr_y + jj], dz, trait)
     end
 
     z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, K) # Evaluate q(x) at midpoints
