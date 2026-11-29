@@ -98,10 +98,19 @@ function integral(fun, domain)
     return sol.u
 end
 
+@inline __optimization_hessian_ad(ad) = SecondOrder(ad, ad)
+@inline __optimization_hessian_ad(ad::SecondOrder) = ad
+@inline __optimization_hessian_ad(ad::AutoZygote) = SecondOrder(AutoForwardDiff(), ad)
+@inline __optimization_hessian_ad(ad::AutoSymbolics) = ad
+@inline __optimization_hessian_ad(ad::SciMLBase.NoAD) = ad
+
+# Let OptimizationBase warn when it falls back to a finite-difference Hessian.
+@inline __optimization_hessian_ad(ad::AutoFiniteDiff) = ad
+
 @inline function __optimization_second_order_ad(diffmode, sparsity_diffmode = diffmode)
     dense_ad = get_dense_ad(diffmode)
     return AutoSparse(
-        SecondOrder(dense_ad, dense_ad),
+        __optimization_hessian_ad(dense_ad),
         sparsity_detector = __default_sparsity_detector(sparsity_diffmode)
     )
 end
