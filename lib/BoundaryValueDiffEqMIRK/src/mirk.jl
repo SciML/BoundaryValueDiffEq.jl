@@ -5,6 +5,8 @@
     M::Int                     # The number of equations
     in_size
     f
+    mass_matrix
+    algebraic_indices
     bc
     prob                       # BVProblem
     problem_type               # StandardBVProblem
@@ -26,9 +28,11 @@
     # concrete `Vector{T}`, not the `Base.ReshapedArray` that
     # `vec(::VectorOfArray)` returns under RAT v4).
     residual
-    # The following 2 caches are never resized
+    # Scratch caches used outside collocation are never resized
     fᵢ_cache
     fᵢ₂_cache
+    # One scratch cache per mesh interval, so backend work items do not alias
+    collocation_cache
     errors
     new_stages
     resid_size
@@ -48,8 +52,8 @@ Base.eltype(::MIRKCache{iip, T, use_both}) where {iip, T, use_both} = T
 
 function SciMLBase.__init(
         prob::BVProblem, alg::AbstractMIRK; dt = 0.0, abstol = 1.0e-6, adaptive = true,
-        controller = DefectControl(), nlsolve_kwargs = (; abstol = abstol),
-        optimize_kwargs = (; abstol = abstol), verbose = DEFAULT_VERBOSE, kwargs...
+        controller = DefectControl(), nlsolve_kwargs = (; abstol),
+        optimize_kwargs = (; abstol), verbose = DEFAULT_VERBOSE, kwargs...
     )
     verbose_spec = _process_verbose_param(verbose)
     @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
@@ -72,7 +76,7 @@ function SciMLBase.__init(
     ig, T,
         N,
         Nig,
-        u0 = __extract_problem_details(prob; dt, check_positive_dt = true, tune_parameters = tune_parameters)
+        u0 = __extract_problem_details(prob; dt, check_positive_dt = true, tune_parameters)
     mesh = __extract_mesh(prob.u0, t₀, t₁, Nig)
     mesh_dt = diff(mesh)
 
@@ -81,9 +85,10 @@ function SciMLBase.__init(
 
     fᵢ_cache = __alloc(zero(u0))
     fᵢ₂_cache = vec(zero(u0))
+    collocation_cache = [__alloc(zero(u0)) for _ in 1:Nig]
 
     # Don't flatten this here, since we need to expand it later if needed
-    y₀ = __initial_guess_on_mesh(prob.u0, mesh, prob.p; tune_parameters = tune_parameters)
+    y₀ = __initial_guess_on_mesh(prob.u0, mesh, prob.p; tune_parameters)
     y₀_flat = collect(vec(y₀))
 
     y = __alloc.(copy.(y₀.u))
@@ -250,16 +255,20 @@ function SciMLBase.__init(
     # would embed e.g. an entire previous solution's type in the cache and force
     # recompilation of all downstream code against it (issue #500).
     prob_ = if !(prob.u0 isa AbstractArray) || prob.u0 isa AbstractVectorOfArray
-        remake(prob; u0 = u0)
+        remake(prob; u0)
     else
         prob
     end
 
+    algebraic_indices = __get_algebraic_indices(prob.f.mass_matrix)
+    __check_dae_adaptivity(algebraic_indices, adaptive)
+
     return MIRKCache{iip, T, use_both, typeof(diffcache), tune_parameters}(
-        alg_order(alg), stage, N, size(u0), f, bc, prob_, prob.problem_type, prob.p, alg,
+        alg_order(alg), stage, N, size(u0), f, prob.f.mass_matrix, algebraic_indices, bc, prob_, prob.problem_type, prob.p, alg,
         TU, ITU, f_prototype, bcresid_prototype, mesh, mesh_dt, k_discrete, k_interp, y,
-        y₀, y₀_flat, residual, fᵢ_cache, fᵢ₂_cache, errors, new_stages, resid₁_size, prob.singular_term
-        , nlsolve_kwargs, optimize_kwargs, (; abstol, dt, adaptive, controller, tune_parameters, kwargs...), verbose_spec,
+        y₀, y₀_flat, residual, fᵢ_cache, fᵢ₂_cache, collocation_cache, errors,
+        new_stages, resid₁_size, prob.singular_term, nlsolve_kwargs, optimize_kwargs,
+        (; abstol, dt, adaptive, controller, tune_parameters, kwargs...), verbose_spec,
         LazyBufferCache()
     )
 end
@@ -278,6 +287,7 @@ function __expand_cache!(cache::MIRKCache{iip, T, use_both}) where {iip, T, use_
     __resize!(cache.y₀.u, Nₙ, cache.M)
     resize!(cache.y₀_flat, Nₙ * cache.M)
     __resize!(cache.residual, Nₙ, cache.M)
+    __resize!(cache.collocation_cache, Nₙ - 1, cache.M)
     __resize!(cache.errors.u, ifelse(use_both, 2 * (Nₙ - 1), (Nₙ - 1)), cache.M)
     __resize!(cache.new_stages.u, Nₙ - 1, cache.M)
     return cache
@@ -365,9 +375,13 @@ function __perform_mirk_iteration(cache::MIRKCache, abstol, adaptive::Bool, cont
             if info == ReturnCode.Success
                 (length(mesh) < length(cache.mesh)) &&
                     __resize!(cache.y₀.u, length(cache.mesh), cache.M)
+                # `interp_eval!` reads the old-mesh values in `cache.y₀`, so the new
+                # guess must not overwrite them until every point is evaluated.
+                y_new = [similar(cache.y₀.u[i]) for i in eachindex(cache.mesh)]
                 for (i, m) in enumerate(cache.mesh)
-                    interp_eval!(cache.y₀.u[i], cache, m, mesh, mesh_dt)
+                    interp_eval!(y_new[i], cache, m, mesh, mesh_dt)
                 end
+                foreach(copyto!, cache.y₀.u, y_new)
                 __expand_cache!(cache)
             end
         end
@@ -629,9 +643,12 @@ function __construct_problem(
         )
     end
 
+    sparse_jacobian_prototype = __generate_control_jacobian_prototype(
+        cache, cache.problem_type, y, cache.M, N, L_f_prototype
+    )
     nonbc_diffmode = AutoSparse(
         get_dense_ad(jac_alg.nonbc_diffmode),
-        sparsity_detector = __default_sparsity_detector(jac_alg.nonbc_diffmode),
+        sparsity_detector = ADTypes.KnownJacobianSparsityDetector(sparse_jacobian_prototype),
         coloring_algorithm = __default_coloring_algorithm(jac_alg.nonbc_diffmode)
     )
     cache_collocation = if iip
@@ -683,7 +700,7 @@ function __construct_problem(
 
     cost_fun = __build_cost(
         prob.f.cost, cache, cache.mesh, cache.M;
-        tune_parameters, p = cache.p
+        tune_parameters, cache.p
     )
 
     resid_prototype = vcat(resid_bc, resid_collocation)
@@ -798,7 +815,7 @@ function __construct_problem(
 
     cost_fun = __build_cost(
         prob.f.cost, cache, cache.mesh, cache.M;
-        tune_parameters, p = cache.p
+        tune_parameters, cache.p
     )
 
     return __construct_internal_problem(
@@ -877,9 +894,14 @@ function __construct_problem(
     )
 
     diffmode = if jac_alg.diffmode isa AutoSparse
+        L_a = prod(cache.resid_size[1])
+        sparse_jacobian_prototype = __generate_control_jacobian_prototype(
+            cache, cache.problem_type, y, cache.M, N, L_f_prototype,
+            L_a, length(bcresid_prototype) - L_a
+        )
         AutoSparse(
             get_dense_ad(jac_alg.diffmode);
-            sparsity_detector = __default_sparsity_detector(jac_alg.diffmode),
+            sparsity_detector = ADTypes.KnownJacobianSparsityDetector(sparse_jacobian_prototype),
             coloring_algorithm = __default_coloring_algorithm(jac_alg.diffmode)
         )
     else
@@ -914,7 +936,7 @@ function __construct_problem(
 
     cost_fun = __build_cost(
         prob.f.cost, cache, cache.mesh, cache.M;
-        tune_parameters, p = cache.p
+        tune_parameters, cache.p
     )
 
     resid_prototype = copy(resid)
@@ -981,7 +1003,7 @@ function __construct_problem(
 
     cost_fun = __build_cost(
         prob.f.cost, cache, cache.mesh, cache.M;
-        tune_parameters, p = cache.p
+        tune_parameters, cache.p
     )
 
     resid_prototype = copy(resid)

@@ -1,7 +1,12 @@
 using BoundaryValueDiffEqMIRK
+using ADTypes: AutoFiniteDiff, AutoSparse
+using BoundaryValueDiffEqCore: BVPJacobianAlgorithm, DefectControl, GlobalErrorControl,
+    __split_kwargs,
+    HybridErrorControl, SequentialErrorControl
+using RecursiveArrayTools: DiffEqArray, VectorOfArray
+import SciMLBase
+using SciMLBase: BVPFunction, BVProblem, ODEFunction, TwoPointBVProblem, init, remake, solve
 using Test
-
-using BoundaryValueDiffEqMIRK
 
 @testset "Finite-difference Hessian fallback warning" begin
     using ADTypes: KnownHessianSparsityDetector
@@ -506,11 +511,19 @@ end
 
     prob_mp_function = ODEFunction(prob_mp_f!, analytic = prob_mp_analytic)
     prob_mp_tspan = (0.0, pi / 2)
-    prob = BVProblem(prob_mp_function, prob_mp_bc!, [0.0, 1.0], prob_mp_tspan)
+    # A constant guess has an identically zero interpolant derivative, making the
+    # critical-point solves inside maxsol/minsol degenerate. Use a perturbed
+    # sinusoid so this tests extrema-based boundary conditions from a nonflat guess.
+    prob_mp_guess(p, t) = 0.9 .* prob_mp_analytic(nothing, p, t)
+    prob = BVProblem(prob_mp_function, prob_mp_bc!, prob_mp_guess, prob_mp_tspan)
 
     for order in (4, 6)
-        sol = solve(prob, mirk_solver(Val(order)), dt = 0.001)
+        sol = solve(prob, mirk_solver(Val(order)), dt = 0.05)
         @test SciMLBase.successful_retcode(sol)
+        @test maximum(abs, sol.resid) < 1.0e-6
+        for t in range(prob_mp_tspan...; length = 21)
+            @test sol(t) ≈ prob_mp_analytic(nothing, nothing, t) atol = 1.0e-5
+        end
     end
 end
 
@@ -789,6 +802,29 @@ end
     @test sol.u[end][1:2] ≈ a2 atol = 1.0e-8
 end
 
+@testset "Initial guess after mesh redistribution is the previous interpolant" begin
+    function f!(du, u, p, t)
+        du[1] = u[2]
+        du[2] = -exp(u[1])
+    end
+    function bc!(res, u, p, t)
+        res[1] = u(0.0)[1]
+        res[2] = u(1.0)[1]
+    end
+    prob = BVProblem(f!, bc!, [0.0, 0.0], (0.0, 1.0))
+    @testset "MIRK$order" for order in (2, 3, 4, 5, 6)
+        alg = mirk_solver(Val(order))
+        sol_coarse = solve(prob, alg; dt = 0.25, abstol = 1.0e-10, adaptive = false)
+        cache = init(prob, alg; dt = 0.25, abstol = 1.0e-10)
+        (_, _, controller, _), _ = __split_kwargs(; cache.kwargs...)
+        BoundaryValueDiffEqMIRK.__perform_mirk_iteration(cache, 1.0e-10, true, controller)
+        @test length(cache.mesh) != length(sol_coarse.t)
+        for (i, t) in enumerate(cache.mesh)
+            @test cache.y₀.u[i] ≈ sol_coarse(t) atol = 1.0e-12
+        end
+    end
+end
+
 # https://github.com/SciML/BoundaryValueDiffEq.jl/issues/500
 # An initial-guess object (previous solution, VectorOfArray, ...) must be
 # stripped to a plain vector before being stored in the cache's problem.
@@ -796,8 +832,6 @@ end
 # explicit strip the entire solution type gets embedded in the cache type and
 # every downstream method recompiles against it (~20x compile-time blowup).
 @testset "Initial-guess object does not leak into cache type (issue 500)" begin
-    using SciMLBase, RecursiveArrayTools
-
     tspan = (0.0, 1.0)
     function f!(du, u, p, t)
         du[1] = -u[2] / p[1]
@@ -838,8 +872,6 @@ end
 # `ForwardDiff.Dual`s that must not be written into the `Float64` `EvalSol` buffer. This
 # reproduces the geodesic BVP on an embedded torus from Manifolds.jl (`solve_chart_log_bvp`).
 @testset "Solution-object BC survives Dual residual (issue 566)" begin
-    using SciMLBase
-
     R, r = 3.0, 2.0
     function affine_connection(a, Xc, Yc)
         θ = a[1]

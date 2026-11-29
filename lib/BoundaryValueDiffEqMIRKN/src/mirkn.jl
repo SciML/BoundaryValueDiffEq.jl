@@ -17,8 +17,8 @@
     y
     y₀
     residual
-    fᵢ_cache
-    fᵢ₂_cache
+    # One scratch pair per mesh interval, so backend work items do not alias
+    collocation_cache
     resid_size
     nlsolve_kwargs
     optimize_kwargs
@@ -31,8 +31,8 @@ Base.eltype(::MIRKNCache{iip, T}) where {iip, T} = T
 function SciMLBase.__init(
         prob::SecondOrderBVProblem, alg::AbstractMIRKN;
         dt = 0.0, adaptive = false, abstol = 1.0e-6,
-        controller = NoErrorControl(), nlsolve_kwargs = (; abstol = abstol),
-        optimize_kwargs = (; abstol = abstol), verbose = DEFAULT_VERBOSE, kwargs...
+        controller = NoErrorControl(), nlsolve_kwargs = (; abstol),
+        optimize_kwargs = (; abstol), verbose = DEFAULT_VERBOSE, kwargs...
     )
     verbose_spec = _process_verbose_param(verbose)
     @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
@@ -51,8 +51,7 @@ function SciMLBase.__init(
     __alloc = @closure x -> __maybe_allocate_diffcache(vec(zero(x)), chunksize, alg.jac_alg)
 
     y = __alloc.(copy.(y₀.u))
-    fᵢ_cache = __alloc(zero(u0))
-    fᵢ₂_cache = __alloc(zero(u0))
+    collocation_cache = [(__alloc(zero(u0)), __alloc(zero(u0))) for _ in 1:Nig]
     stage = alg_stage(alg)
     bcresid_prototype = zero(vcat(u0, u0))
     k_discrete = [
@@ -119,7 +118,7 @@ function SciMLBase.__init(
     # would embed e.g. an entire previous solution's type in the cache and force
     # recompilation of all downstream code against it (issue #500).
     prob_ = if !(prob.u0 isa AbstractArray) || prob.u0 isa AbstractVectorOfArray
-        remake(prob; u0 = u0)
+        remake(prob; u0)
     else
         prob
     end
@@ -127,7 +126,7 @@ function SciMLBase.__init(
     return MIRKNCache{iip, T}(
         alg_order(alg), stage, M, size(u0), f, bc, prob_, prob.problem_type,
         prob.p, alg, TU, bcresid_prototype, mesh, mesh_dt, k_discrete,
-        y, y₀, residual, fᵢ_cache, fᵢ₂_cache, resid_size, nlsolve_kwargs,
+        y, y₀, residual, collocation_cache, resid_size, nlsolve_kwargs,
         optimize_kwargs, (; abstol, dt, adaptive, controller, kwargs...), verbose_spec
     )
 end
