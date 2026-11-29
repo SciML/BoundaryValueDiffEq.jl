@@ -45,9 +45,11 @@ using Test
 end
 
 @testset "Explicit second-order AD in a MIRK optimization solve" begin
-    using ADTypes: AutoForwardDiff
+    using ADTypes: AutoForwardDiff, KnownHessianSparsityDetector
     using DifferentiationInterface: SecondOrder
+    using Logging: Warn
     using OptimizationIpopt
+    using SparseArrays: sparse
 
     function zero_dynamics!(du, u, p, t)
         return fill!(du, 0)
@@ -64,22 +66,38 @@ end
         [1.25, 2.0], (0.0, 1.0)
     )
     pair = SecondOrder(AutoForwardDiff(; chunksize = 1), AutoForwardDiff())
-    jac_alg = BVPJacobianAlgorithm(; bc_diffmode = AutoFiniteDiff(), nonbc_diffmode = pair)
-    alg = MIRK4(; jac_alg, optimize = IpoptOptimizer(; hessian_approximation = "exact"))
+    hessian_pattern = sparse(trues(6, 6))
+    sparse_pair = AutoSparse(
+        pair; sparsity_detector = KnownHessianSparsityDetector(hessian_pattern)
+    )
+    configurations = (
+        (
+            "Separate boundary backend",
+            BVPJacobianAlgorithm(; bc_diffmode = AutoFiniteDiff(), nonbc_diffmode = pair),
+            nothing,
+        ),
+        ("Shared Hessian-only detector", BVPJacobianAlgorithm(sparse_pair), hessian_pattern),
+    )
 
-    sol = @test_nowarn solve(prob, alg; dt = 0.5, adaptive = false)
-    @test SciMLBase.successful_retcode(sol)
-    @test all(u -> u ≈ [1.5, 2.5], sol.u)
+    @testset "$name" for (name, jac_alg, pattern) in configurations
+        alg = MIRK4(; jac_alg, optimize = IpoptOptimizer(; hessian_approximation = "exact"))
+        sol = @test_logs min_level = Warn solve(prob, alg; dt = 0.5, adaptive = false)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(u -> u ≈ [1.5, 2.5], sol.u)
 
-    opt_cache = sol.original.cache
-    hess = float.(opt_cache.f.lag_hess_prototype)
-    multipliers = zeros(length(opt_cache.ucons))
-    multipliers[1] = 3
-    # The objective and the weighted boundary constraint both act on the first mesh point.
-    opt_cache.f.lag_h(hess, repeat([1.5, 2.5], length(sol.u)), 2.0, multipliers)
-    expected = zeros(size(hess))
-    expected[1:2, 1:2] .= [24.0 2.0; 2.0 12.0]
-    @test hess ≈ expected
+        opt_cache = sol.original.cache
+        if pattern !== nothing
+            @test opt_cache.f.lag_hess_prototype == pattern
+        end
+        hess = float.(opt_cache.f.lag_hess_prototype)
+        multipliers = zeros(length(opt_cache.ucons))
+        multipliers[1] = 3
+        # The objective and the weighted boundary constraint both act on the first mesh point.
+        opt_cache.f.lag_h(hess, repeat([1.5, 2.5], length(sol.u)), 2.0, multipliers)
+        expected = zeros(size(hess))
+        expected[1:2, 1:2] .= [24.0 2.0; 2.0 12.0]
+        @test hess ≈ expected
+    end
 end
 
 for order in (2, 3, 4, 5, 6)
