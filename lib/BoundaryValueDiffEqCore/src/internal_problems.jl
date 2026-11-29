@@ -122,7 +122,8 @@ selected algorithm. Depending on the formulation, it returns either a `Nonlinear
 """
 function __construct_internal_problem(
         prob, pt::StandardBVProblem, alg, loss, jac, jac_prototype, resid_prototype,
-        bcresid_prototype, f_prototype, y, p, M::Int, N::Int, cost_fun
+        bcresid_prototype, f_prototype, y, p, M::Int, N::Int, cost_fun;
+        sparsity_diffmode = alg.jac_alg.diffmode
     )
     T = eltype(y)
     iip = SciMLBase.isinplace(prob)
@@ -136,7 +137,7 @@ function __construct_internal_problem(
         optf = OptimizationFunction{true}(
             cost_fun,
             __optimization_second_order_ad(
-                alg.jac_alg.nonbc_diffmode, alg.jac_alg.diffmode
+                alg.jac_alg.nonbc_diffmode, sparsity_diffmode
             ),
             cons = loss,
             cons_j = jac,
@@ -153,7 +154,8 @@ end
 
 function __construct_internal_problem(
         prob, pt::TwoPointBVProblem, alg, loss, jac, jac_prototype, resid_prototype,
-        bcresid_prototype, f_prototype, y, p, M::Int, N::Int, cost_fun
+        bcresid_prototype, f_prototype, y, p, M::Int, N::Int, cost_fun;
+        sparsity_diffmode = alg.jac_alg.diffmode
     )
     T = eltype(y)
     iip = SciMLBase.isinplace(prob)
@@ -166,7 +168,7 @@ function __construct_internal_problem(
     else
         optf = OptimizationFunction{true}(
             cost_fun,
-            __optimization_second_order_ad(alg.jac_alg.diffmode),
+            __optimization_second_order_ad(alg.jac_alg.diffmode, sparsity_diffmode),
             cons = loss,
             cons_j = jac,
             cons_jac_prototype = sparse(jac_prototype)

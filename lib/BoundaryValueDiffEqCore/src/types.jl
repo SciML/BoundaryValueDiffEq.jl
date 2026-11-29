@@ -9,6 +9,15 @@ For two-point problems, `diffmode` is used for the whole residual. For standard
 multi-point problems, `nonbc_diffmode` is used for the differential equation residual and
 `bc_diffmode` is used for the boundary condition residual. Passing `diffmode` fills both
 specialized fields unless they are supplied explicitly.
+
+For MIRK with an optimization solver, an explicit `SecondOrder(outer, inner)`
+uses `inner` for Jacobians and the full pair for Hessians. Supply Hessian sparsity
+through an `AutoSparse` Hessian detector in `diffmode`. For standard problems,
+MIRK falls back to the detector in `nonbc_diffmode` when `diffmode` supplies no
+Hessian detector. Use `bc_diffmode` for a separate boundary Jacobian pattern.
+A fixed Hessian pattern must match the flattened mesh size and include entries
+that can become nonzero during the solve. Use a fixed mesh (`adaptive = false`)
+with a fixed-size `KnownHessianSparsityDetector`.
 """
 @concrete struct BVPJacobianAlgorithm
     bc_diffmode
