@@ -283,20 +283,30 @@ function (s::EvalSol{<:MIRKCache})(tval::Number, ::Type{Val{1}})
             isnothing(cache.singular_term) && !__has_control_variables(cache, cache.M)
         # The boundary-only loss can run without updating the collocation stages.
         u, time = at_start ? (first(s.u), first(t)) : (last(s.u), last(t))
-        h = at_start ? first(cache.mesh_dt) : last(cache.mesh_dt)
+        i = at_start ? firstindex(cache.mesh_dt) : lastindex(cache.mesh_dt)
         # Use the stage-time type without displacing or rounding the endpoint by arithmetic.
-        stage_time = __mirk_stage_time(time, zero(eltype(cache.TU.c)), h)
-        return __endpoint_derivative(cache, vec(u), oftype(stage_time, time))
+        stage_time = __mirk_stage_time(time, zero(eltype(cache.TU.c)), cache.mesh_dt[i])
+        return __endpoint_derivative(cache, vec(u), oftype(stage_time, time), i)
     end
     return __interp_derivative(s, tval)
 end
 
 # Use the collocation backend for RHS sensitivities within a boundary callback.
-function __endpoint_derivative(cache::MIRKCache{iip}, u, time) where {iip}
-    (; f, p, alg) = cache
+function __endpoint_derivative(cache::MIRKCache{iip}, u, time, i) where {iip}
+    (; f, p, alg, collocation_cache, k_discrete) = cache
     (; bc_diffmode, nonbc_diffmode) = alg.jac_alg
+    trait = __cache_trait(alg.jac_alg)
+    input_cache, stage_cache = collocation_cache[i], k_discrete[i]
     inplace = Val(iip)
-    rhs = @closure x -> __evaluate_endpoint_rhs(f, x, p, time, inplace)
+    rhs = @closure x -> begin
+        # Use the stage storage layout even if a mesh state has a different layout.
+        input = _collocation_tmp(input_cache, x, trait)
+        stage = _collocation_tmp(stage_cache, x, trait)
+        state = x isa typeof(input) ? x : copyto!(similar(input), x)
+        k = similar(stage, length(x), 1)
+        __mirk_stage_rhs!(f, view(k, :, 1), state, p, time, inplace)
+        return vec(k)
+    end
     rhs_backend = get_dense_ad(nonbc_diffmode)
     bc_backend = get_dense_ad(bc_diffmode)
     if bc_diffmode isa AutoSparse
@@ -330,12 +340,6 @@ function __trace_endpoint_rhs(rhs::F, u) where {F}
         # An RHS can support the numerical backend without accepting sparsity tracers.
         return fill(sum(u), length(u))
     end
-end
-
-function __evaluate_endpoint_rhs(f::F, u, p, time, inplace::Val) where {F}
-    k = similar(u, length(u), 1)
-    __mirk_stage_rhs!(f, view(k, :, 1), u, p, time, inplace)
-    return vec(k)
 end
 
 function __interp_derivative(s::EvalSol{<:MIRKCache}, tval::Number)
