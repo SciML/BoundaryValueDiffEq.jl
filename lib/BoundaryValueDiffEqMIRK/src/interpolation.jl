@@ -306,15 +306,12 @@ function __endpoint_derivative(cache::MIRKCache{iip}, u, time) where {iip}
         if detector isa TracerSparsityDetector && eltype(u) === jacobian_eltype(u, detector)
             # Global tracers carry dependencies without a primal RHS input.
             return fill(sum(u), length(u))
-        end
-    end
-
-    # Local sparsity tracing uses a different dual type from ForwardDiff. Evaluate
-    # its primal RHS and conservatively mark dependence on the endpoint state.
-    if !(eltype(u) <: ForwardDiff.Dual)
-        primal = nodual_value(u)
-        if primal !== u
-            return rhs(primal) .+ sum(u .- primal)
+        elseif detector isa TracerLocalSparsityDetector
+            primal = nodual_value(u)
+            if eltype(u) === jacobian_eltype(primal, detector)
+                # Preserve the primal RHS and conservatively trace its dependence on u.
+                return rhs(primal) .+ sum(u .- primal)
+            end
         end
     end
     return DI.DifferentiateWith(rhs, rhs_backend)(u)
