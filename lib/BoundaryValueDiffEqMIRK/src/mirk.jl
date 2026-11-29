@@ -412,6 +412,12 @@ end
     )
 end
 
+@inline __mirk_boundary_ad(ad) = __mirk_first_order_ad(ad)
+# A Hessian-only detector supplies no sparsity information for the boundary Jacobian.
+@inline function __mirk_boundary_ad(ad::AutoSparse{<:Any, <:ADTypes.KnownHessianSparsityDetector})
+    return __mirk_first_order_ad(get_dense_ad(ad))
+end
+
 function __construct_problem(cache::MIRKCache{iip}, y::AbstractVector, y₀::AbstractVectorOfArray) where {iip}
     constraint = (!isnothing(cache.prob.f.inequality)) ||
         (!isnothing(cache.prob.f.equality)) ||
@@ -491,7 +497,7 @@ function __construct_problem(
 
     # Keep the user's full second-order backend in cache.alg for Hessian construction.
     jacobian_alg = BVPJacobianAlgorithm(
-        __mirk_first_order_ad(jac_alg.bc_diffmode),
+        __mirk_boundary_ad(jac_alg.bc_diffmode),
         __mirk_first_order_ad(jac_alg.nonbc_diffmode),
         __mirk_first_order_ad(jac_alg.diffmode)
     )
