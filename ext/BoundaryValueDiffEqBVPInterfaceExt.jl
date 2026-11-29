@@ -369,7 +369,6 @@ function SciMLBase.__solve(prob::BVProblem, alg::COLSYS; maxiters = 1000,
     #     length(prob.u0), Int(cld((prob.tspan[2] - prob.tspan[1]), dt)), prob.u0
     # end
 
-    T = eltype(u0)
     # mesh = collect(range(prob.tspan[1], stop = prob.tspan[2], length = n + 1))
     orders = ones(Int, no_odes)
     _tspan = [prob.tspan[1], prob.tspan[2]]
@@ -411,37 +410,25 @@ function SciMLBase.__solve(prob::BVProblem, alg::COLSYS; maxiters = 1000,
         n_bc_a = length(first(bcresid_prototype))
         n_bc_b = length(last(bcresid_prototype))
         zeta = vcat(fill(first(prob.tspan), n_bc_a), fill(last(prob.tspan), n_bc_b))
-        bc = @closure (i, z, resid) -> begin
-            tmpa = copy(z)
-            tmpb = copy(z)
-            tmp_resid_a = zeros(T, n_bc_a)
-            tmp_resid_b = zeros(T, n_bc_b)
-            prob.f.bc[1](tmp_resid_a, tmpa, prob.p)
-            prob.f.bc[2](tmp_resid_b, tmpb, prob.p)
-
-            for j in 1:n_bc_a
-                if i == j
-                    resid[1] = tmp_resid_a[j]
-                end
+        boundary_residual = (i, z) -> begin
+            endpoint, component = i <= n_bc_a ? (1, i) : (2, i - n_bc_a)
+            endpoint_bc = prob.f.bc[endpoint]
+            resid = if iip
+                buffer = similar(bcresid_prototype[endpoint], eltype(z))
+                endpoint_bc(buffer, z, prob.p)
+                buffer
+            else
+                endpoint_bc(z, prob.p)
             end
-            for j in 1:n_bc_b
-                if i == (j + n_bc_a)
-                    resid[1] = tmp_resid_b[j]
-                end
-            end
+            return resid[component]
         end
-
-        Dbc = @closure (i, z, dbc) -> begin
-            for j in 1:n_bc_a
-                if i == j
-                    dbc[i] = 1.0
-                end
-            end
-            for j in 1:n_bc_b
-                if i == (j + n_bc_a)
-                    dbc[i] = 1.0
-                end
-            end
+        bc = (i, z, resid) -> begin
+            resid[1] = boundary_residual(i, z)
+            return nothing
+        end
+        Dbc = (i, z, dbc) -> begin
+            ForwardDiff.gradient!(dbc, state -> boundary_residual(i, state), z)
+            return nothing
         end
         fixed_points = nothing
     else
