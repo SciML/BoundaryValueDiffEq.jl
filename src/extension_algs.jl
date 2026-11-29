@@ -230,15 +230,14 @@ end
 
 """
     COLSYS(; bvpclass = 1, collocationpts = 7, diagnostic_output = 1,
-        max_num_subintervals = 3000, bc_func = nothing, dbc_func = nothing,
+        max_num_subintervals = 4000, bc_func = nothing, dbc_func = nothing,
         zeta = nothing)
     COLSYS(bvpclass::Int, collocationpts::Int, diagnostic_output::Int,
         max_num_subintervals::Int, bc_func, dbc_func, zeta::AbstractVector)
 
 ## Keyword Arguments:
 
-  - `bvpclass`: Boundary value problem classification, default as nonlinear and
-    "extra sensitive", available choices:
+  - `bvpclass`: Boundary value problem classification, defaulting to nonlinear and regular:
 
       + `0`: Linear boundary value problem.
       + `1`: Nonlinear and regular.
@@ -255,18 +254,20 @@ end
       + `-1`: Full diagnostic printout.
       + `0`: Selected printout.
       + `1`: No printout.
-  - `max_num_subintervals`: Number of maximal subintervals, default as 3000.
+  - `max_num_subintervals`: Maximum number of subintervals, default 4000.
   - `bc_func`: Boundary condition accord with BVPInterface.jl, only used for multi-points BVP.
   - `dbc_func`: Jacobian of boundary condition accord with BVPInterface.jl, only used for multi-points BVP.
-  - `zeta`: The points in interval where boundary conditions are specified, only used for multi-points BVP.
+  - `zeta`: Boundary condition times in ascending order for multipoint problems. Each
+    position corresponds to the same index in `bc_func` and `dbc_func`.
 
 A Fortran77 code solves a multi-points boundary value problems for a mixed order system of
 ODEs. It incorporates a new basis representation replacing b-splines, and improvements for
 the linear and nonlinear algebraic equation solvers.
 
-!!! warning
-
-    Only supports two-point boundary value problems.
+For multipoint problems, supply `bc_func`, `dbc_func`, and `zeta`. A callable
+initial guess takes `(p, t)`. Sampled initial guesses are interpolated linearly.
+Supply a positive `dt` when the initial guess provides no mesh. COLSYS does not
+support the `maxiters` solve keyword.
 
 !!! note
 
