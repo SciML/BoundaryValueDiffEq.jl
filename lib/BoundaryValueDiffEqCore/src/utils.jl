@@ -772,7 +772,7 @@ end
 end
 @inline function __initial_guess_on_mesh(u₀::F, mesh, p; tune_parameters = false) where {F}
     tune_parameters && return VectorOfArray([vcat(vec(__initial_guess(u₀, p, t)), __tunable_part(p)) for t in mesh])
-    return VectorOfArray([vec(__initial_guess(u₀, p, t)) for t in mesh])
+    return VectorOfArray([copy(vec(__initial_guess(u₀, p, t))) for t in mesh])
 end
 @inline function __initial_guess_on_mesh(u₀::Number, mesh, p; tune_parameters = false)
     tune_parameters && return VectorOfArray([vcat([u₀], __tunable_part(p)) for _ in mesh])
