@@ -608,6 +608,27 @@ end
     @test sol(0.0, Val{1})[1] ≈ 2.0
 end
 
+@testset "Fixed-mesh MIRK2 with an open-interval RHS" begin
+    function f!(du, u, p, t)
+        0.0 < t < 1.0 || throw(DomainError(t))
+        du[1] = u[2]
+        du[2] = 2.0
+        return nothing
+    end
+    bca!(res, u, p) = (res[1] = u[1] - 1)
+    bcb!(res, u, p) = (res[1] = u[1] - 2)
+    prob = TwoPointBVProblem(
+        f!, (bca!, bcb!), [1.0, 1.0], (0.0, 1.0);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    sol = solve(prob, MIRK2(); adaptive = false, dt = 0.25)
+    ts = collect(0.0:0.25:1.0)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.t == ts
+    @test sol.u ≈ [[1 + t^2, 2t] for t in ts]
+    @test sol(1.0) ≈ [2.0, 2.0]
+end
+
 @testset "Fixed-mesh MIRK dense output" begin
     tspan = (0.0, 1.0)
     function f!(du, u, p, t)

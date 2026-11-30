@@ -66,6 +66,7 @@ prob = TwoPointBVProblem(
 ```
 
 When tuning parameters on a problem whose `u0` retains the `ODESolution`,
-the saved mesh must have at least two strictly increasing times, with the
-first and last matching the endpoints of the BVP's `tspan`. An invalid saved
-mesh, including one with repeated times, raises an `ArgumentError`.
+the saved states must be vectors. The saved mesh must have at least two
+strictly increasing times, with the first and last matching the endpoints of
+the BVP's `tspan`. An invalid saved mesh, including one with repeated times,
+raises an `ArgumentError`.

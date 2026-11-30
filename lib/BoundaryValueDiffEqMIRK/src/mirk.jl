@@ -333,7 +333,8 @@ function SciMLBase.solve!(
 
     u = recursivecopy(cache.y₀)
 
-    interpolation = __build_interpolation(cache, u.u)
+    lazy_stages = !adaptive && SciMLBase.successful_retcode(info) && !__has_control_variables(cache, cache.M)
+    interpolation = __build_interpolation(cache, u.u, lazy_stages)
 
     odesol = SciMLBase.build_solution(
         prob, cache.alg, cache.mesh, u.u; interp = interpolation, retcode = info
@@ -356,13 +357,7 @@ function __perform_mirk_iteration(cache::MIRKCache, abstol, adaptive::Bool, cont
 
     error_norm = 2 * abstol
 
-    if !adaptive
-        # Interpolation stage setup expects an RHS entry for every unknown.
-        if SciMLBase.successful_retcode(sol_nlprob) && !__has_control_variables(cache, cache.M)
-            interp_setup!(cache)
-        end
-        return sol_nlprob, sol_nlprob.retcode, error_norm
-    end
+    adaptive || return sol_nlprob, sol_nlprob.retcode, error_norm
 
     info::ReturnCode.T = sol_nlprob.retcode
 
