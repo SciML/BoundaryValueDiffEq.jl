@@ -84,14 +84,11 @@ end
         z::AbstractArray, id::MIRKInterpolation, cache::MIRKCache, t, mesh, mesh_dt, T::Type{Val{0}}
     )
     i = interval(mesh, t)
-    if id.stage_setup !== nothing
-        t == mesh[i] && return copyto!(z, id.u[i])
-        t == mesh[i + 1] && return copyto!(z, id.u[i + 1])
-    end
     dt = mesh_dt[i]
     τ = (t - mesh[i]) / dt
     w, _ = interp_weights(τ, cache.alg)
-    return sum_stages!(z, id, cache, w, i, τ, T, true)
+    off_mesh = t != mesh[i] && t != mesh[i + 1]
+    return sum_stages!(z, id, cache, w, i, τ, T, off_mesh)
 end
 
 @inline function interpolant!(

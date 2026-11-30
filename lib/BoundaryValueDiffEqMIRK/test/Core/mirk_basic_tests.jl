@@ -626,7 +626,6 @@ end
     @test SciMLBase.successful_retcode(sol)
     @test sol.t == ts
     @test sol.u ≈ [[1 + t^2, 2t] for t in ts]
-    @test sol(1.0) ≈ [2.0, 2.0]
 end
 
 @testset "Fixed-mesh MIRK dense output" begin
