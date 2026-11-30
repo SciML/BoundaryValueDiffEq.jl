@@ -123,3 +123,24 @@ end
         end
     end
 end
+
+@testset "Tuned FIRK RHS receives state-only buffers" begin
+    tspan = (0.0, 1.0)
+    f!(du, u, p, t) = (du[1] = p[1] * max(length(u), length(du)))
+    bca!(res, u, p) = (res[1] = u[1] - 1)
+    bcb!(res, u, p) = (res[1] = u[1] - 3)
+    p = [1.25]
+    ode = ODEProblem(f!, [1.0], tspan, p)
+    ts = [0.0, 0.25, 0.5, 1.0]
+    guess = build_solution(ode, nothing, ts, [[1 + t] for t in ts])
+    prob = TwoPointBVProblem(
+        f!, (bca!, bcb!), guess, tspan, p;
+        bcresid_prototype = (zeros(1), zeros(1)), tune_parameters = true
+    )
+
+    @testset "nested_nlsolve = $nested" for nested in (true, false)
+        sol = solve(prob, RadauIIa5(; nested_nlsolve = nested))
+        @test sol.retcode == ReturnCode.Success
+        @test sol.prob.p ≈ [2.0]
+    end
+end

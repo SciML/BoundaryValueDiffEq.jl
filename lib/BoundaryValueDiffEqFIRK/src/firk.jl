@@ -213,19 +213,19 @@ function init_nested(
         bc = if u0 isa AbstractVector
         if tune_parameters && SciMLStructures.isscimlstructure(prob.p)
             tunable_part, repack, _ = SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.p)
-            l_parameters = length(tunable_part)
+            nstate = M - length(tunable_part)
             vecf! = function (du, u, p, t)
-                _p = repack(@view(u[(end - l_parameters + 1):end]))
-                prob.f(du, u, _p, t)
-                return du[(end - l_parameters + 1):end] .= 0
+                _p = repack(@view(u[(nstate + 1):end]))
+                @views prob.f(du[1:nstate], u[1:nstate], _p, t)
+                return du[(nstate + 1):end] .= 0
             end
             vecbc! = prob.f.bc
             vecf!, vecbc!
         elseif tune_parameters
-            l_parameters = length(prob.p)
+            nstate = M - length(prob.p)
             vecf! = function (du, u, p, t)
-                prob.f(du, u, @view(u[(end - l_parameters + 1):end]), t)
-                return du[(end - l_parameters + 1):end] .= 0
+                @views prob.f(du[1:nstate], u[1:nstate], u[(nstate + 1):end], t)
+                return du[(nstate + 1):end] .= 0
             end
             vecbc! = prob.f.bc
             vecf!, vecbc!
@@ -392,19 +392,19 @@ function init_expanded(
         bc = if u0 isa AbstractVector
         if tune_parameters && SciMLStructures.isscimlstructure(prob.p)
             tunable_part, repack, _ = SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.p)
-            l_parameters = length(tunable_part)
+            nstate = M - length(tunable_part)
             vecf! = function (du, u, p, t)
-                _p = repack(@view(u[(end - l_parameters + 1):end]))
-                prob.f(du, u, _p, t)
-                return du[(end - l_parameters + 1):end] .= 0
+                _p = repack(@view(u[(nstate + 1):end]))
+                @views prob.f(du[1:nstate], u[1:nstate], _p, t)
+                return du[(nstate + 1):end] .= 0
             end
             vecbc! = prob.f.bc
             vecf!, vecbc!
         elseif tune_parameters
-            l_parameters = length(prob.p)
+            nstate = M - length(prob.p)
             vecf! = function (du, u, p, t)
-                prob.f(du, u, @view(u[(end - l_parameters + 1):end]), t)
-                return du[(end - l_parameters + 1):end] .= 0
+                @views prob.f(du[1:nstate], u[1:nstate], u[(nstate + 1):end], t)
+                return du[(nstate + 1):end] .= 0
             end
             vecbc! = prob.f.bc
             vecf!, vecbc!

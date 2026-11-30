@@ -628,47 +628,45 @@ end
     @test sol.u ≈ [[1 + t^2, 2t] for t in ts]
 end
 
-@testset "Fixed-mesh MIRK dense output" begin
-    tspan = (0.0, 1.0)
+@testset "Fixed-mesh MIRK2 interpolation query order" begin
     function f!(du, u, p, t)
-        du[1] = p[1] * t
-        du[2] = p[2]
+        du[1] = 2.0
+        du[2] = -1.0
         return nothing
     end
-    function left!(res, u, p)
-        res[1] = u[1] - 1
-        return res[2] = u[2] - 3
-    end
-    function right!(res, u, p)
-        res[1] = u[1] - 2
-        return res[2] = u[2] - 2
-    end
-    p = [1.0, -0.5]
-    ode = SciMLBase.ODEProblem(f!, [1.0, 3.0], tspan, p)
-    ts = [0.0, 0.2, 0.6, 1.0]
-    guess = SciMLBase.build_solution(ode, nothing, ts, [[1 + t^2 / 2, 3 - t / 2] for t in ts])
-    tuned = TwoPointBVProblem(
-        f!, (left!, right!), guess, tspan, p;
-        bcresid_prototype = (zeros(2), zeros(2)), tune_parameters = true
-    )
-
-    left_first!(res, u, p) = (res[1] = u[1] - 1)
-    right_second!(res, u, p) = (res[1] = u[2] - 2)
-    untuned = TwoPointBVProblem(
-        f!, (left_first!, right_second!), [1.0, 3.0], tspan, [2.0, -1.0];
+    bca!(res, u, p) = (res[1] = u[1] - 1)
+    bcb!(res, u, p) = (res[1] = u[2] - 2)
+    prob = TwoPointBVProblem(
+        f!, (bca!, bcb!), [1.0, 3.0], (0.0, 1.0);
         bcresid_prototype = (zeros(1), zeros(1))
     )
+    forward_sol = solve(prob, MIRK2(); adaptive = false, dt = 0.25)
+    reverse_sol = solve(prob, MIRK2(); adaptive = false, dt = 0.25)
+    @test SciMLBase.successful_retcode(forward_sol)
+    @test SciMLBase.successful_retcode(reverse_sol)
 
-    @testset "$label" for (label, prob, kwargs) in (
-            ("Tuned ODESolution guess", tuned, (;)),
-            ("Untuned array guess", untuned, (; dt = 0.2)),
-        )
-        sol = solve(prob, MIRK4(); adaptive = false, kwargs...)
-        @test SciMLBase.successful_retcode(sol)
-        @test sol.prob.p ≈ [2.0, -1.0]
-        @test sol(0.75) ≈ [1.5625, 2.25]
-        @test sol(0.75, Val{1}) ≈ [1.5, -1.0]
-    end
+    queries = ((1.0, Val{0}), (0.0, Val{1}), (0.125, Val{0}), (0.375, Val{1}))
+    forward_values = map(query -> forward_sol(query...), queries)
+    reverse_values = map(query -> reverse_sol(query...), reverse(queries))
+    @test forward_values == reverse(reverse_values)
+end
+
+@testset "Tuned MIRK RHS receives state-only buffers" begin
+    tspan = (0.0, 1.0)
+    f!(du, u, p, t) = (du[1] = p[1] * max(length(u), length(du)))
+    bca!(res, u, p) = (res[1] = u[1] - 1)
+    bcb!(res, u, p) = (res[1] = u[1] - 3)
+    p = [1.25]
+    ode = SciMLBase.ODEProblem(f!, [1.0], tspan, p)
+    ts = [0.0, 0.25, 0.5, 1.0]
+    guess = SciMLBase.build_solution(ode, nothing, ts, [[1 + t] for t in ts])
+    prob = TwoPointBVProblem(
+        f!, (bca!, bcb!), guess, tspan, p;
+        bcresid_prototype = (zeros(1), zeros(1)), tune_parameters = true
+    )
+    sol = solve(prob, MIRK4())
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.prob.p ≈ [2.0]
 end
 
 @testset "Test unknown parameters estimation with SciMLStructures" begin

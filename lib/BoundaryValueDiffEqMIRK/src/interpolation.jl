@@ -1,14 +1,8 @@
 # MIRK Interpolation
-struct MIRKStageSetup
-    ready::Threads.Atomic{Bool}
-    lock::ReentrantLock
-end
-
 @concrete struct MIRKInterpolation <: AbstractDiffEqInterpolation
     t
     u
     cache
-    stage_setup::Union{Nothing, MIRKStageSetup}
 end
 
 function SciMLBase.interp_summary(interp::MIRKInterpolation)
@@ -87,8 +81,7 @@ end
     dt = mesh_dt[i]
     τ = (t - mesh[i]) / dt
     w, _ = interp_weights(τ, cache.alg)
-    off_mesh = t != mesh[i] && t != mesh[i + 1]
-    return sum_stages!(z, id, cache, w, i, τ, T, off_mesh)
+    return sum_stages!(z, id, cache, w, i, τ, T)
 end
 
 @inline function interpolant!(
@@ -99,26 +92,7 @@ end
     dt = mesh_dt[i]
     τ = (t - mesh[i]) / dt
     _, w′ = interp_weights(τ, cache.alg)
-    off_mesh = t != mesh[i] && t != mesh[i + 1]
-    return sum_stages!(dz, id, cache, w′, i, τ, T, off_mesh)
-end
-
-@inline function sum_stages!(z, id, cache, w, i, τ, deriv, off_mesh::Bool)
-    setup = id.stage_setup
-    if setup === nothing || setup.ready[]
-        return sum_stages!(z, id, cache, w, i, τ, deriv)
-    end
-
-    return lock(setup.lock) do
-        if off_mesh && !setup.ready[]
-            # Keep the current stages intact if an RHS evaluation throws.
-            stages = recursivecopy(cache.k_interp)
-            interp_setup!(cache, stages)
-            foreach(copyto!, cache.k_interp.u, stages.u)
-            setup.ready[] = true
-        end
-        sum_stages!(z, id, cache, w, i, τ, deriv)
-    end
+    return sum_stages!(dz, id, cache, w′, i, τ, T)
 end
 
 @views function sum_stages!(
@@ -229,10 +203,7 @@ end
     return nothing
 end
 
-@inline function __build_interpolation(cache::MIRKCache, u::AbstractVector, lazy::Bool)
-    setup = lazy ? MIRKStageSetup(Threads.Atomic{Bool}(false), ReentrantLock()) : nothing
-    return MIRKInterpolation(cache.mesh, u, cache, setup)
-end
+@inline __build_interpolation(cache::MIRKCache, u::AbstractVector) = MIRKInterpolation(cache.mesh, u, cache)
 
 """
     EvalSol
@@ -329,10 +300,10 @@ Here, the `ki_interp`` is the stages in one subinterval.
 @views function interp_setup!(
         cache::MIRKCache{
             iip, T, use_both, DiffCacheNeeded,
-        }, k_interp = cache.k_interp
+        }
     ) where {iip, T, use_both}
     (; x_star, s_star, c_star, v_star) = cache.ITU
-    (; k_discrete, f, stage, new_stages, y, p, mesh, mesh_dt) = cache
+    (; k_interp, k_discrete, f, stage, new_stages, y, p, mesh, mesh_dt) = cache
     for r in 1:(s_star - stage)
         idx₁ = ((1:stage) .- 1) .* (s_star - stage) .+ r
         idx₂ = ((1:(r - 1)) .+ stage .- 1) .* (s_star - stage) .+ r
@@ -366,10 +337,10 @@ end
 @views function interp_setup!(
         cache::MIRKCache{
             iip, T, use_both, NoDiffCacheNeeded,
-        }, k_interp = cache.k_interp
+        }
     ) where {iip, T, use_both}
     (; x_star, s_star, c_star, v_star) = cache.ITU
-    (; k_discrete, f, stage, new_stages, y, p, mesh, mesh_dt) = cache
+    (; k_interp, k_discrete, f, stage, new_stages, y, p, mesh, mesh_dt) = cache
     for r in 1:(s_star - stage)
         idx₁ = ((1:stage) .- 1) .* (s_star - stage) .+ r
         idx₂ = ((1:(r - 1)) .+ stage .- 1) .* (s_star - stage) .+ r

@@ -186,7 +186,7 @@ function SciMLBase.__init(
         bc_wrapped = prob.f.bc
         if tune_parameters && SciMLStructures.isscimlstructure(prob.p)
             tunable_part, repack, _ = SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.p)
-            l_parameters = length(tunable_part)
+            nstate = N - length(tunable_part)
             f_wrapped = @closure (
                 du,
                 u,
@@ -194,14 +194,14 @@ function SciMLBase.__init(
                 t,
             ) -> begin
                 @inbounds @views begin
-                    _p = repack(u[(end - l_parameters + 1):end])
-                    prob.f(du, u, _p, t)
-                    fill!(du[(end - l_parameters + 1):end], zero(eltype(du)))
+                    _p = repack(u[(nstate + 1):end])
+                    prob.f(du[1:nstate], u[1:nstate], _p, t)
+                    fill!(du[(nstate + 1):end], zero(eltype(du)))
                 end
                 return nothing
             end
         elseif tune_parameters
-            l_parameters = length(prob.p)
+            nstate = N - length(prob.p)
             f_wrapped = @closure (
                 du,
                 u,
@@ -209,8 +209,8 @@ function SciMLBase.__init(
                 t,
             ) -> begin
                 @inbounds @views begin
-                    prob.f(du, u, u[(end - l_parameters + 1):end], t)
-                    fill!(du[(end - l_parameters + 1):end], zero(eltype(du)))
+                    prob.f(du[1:nstate], u[1:nstate], u[(nstate + 1):end], t)
+                    fill!(du[(nstate + 1):end], zero(eltype(du)))
                 end
                 return nothing
             end
@@ -333,8 +333,7 @@ function SciMLBase.solve!(
 
     u = recursivecopy(cache.y₀)
 
-    lazy_stages = !adaptive && SciMLBase.successful_retcode(info) && !__has_control_variables(cache, cache.M)
-    interpolation = __build_interpolation(cache, u.u, lazy_stages)
+    interpolation = __build_interpolation(cache, u.u)
 
     odesol = SciMLBase.build_solution(
         prob, cache.alg, cache.mesh, u.u; interp = interpolation, retcode = info
@@ -357,6 +356,7 @@ function __perform_mirk_iteration(cache::MIRKCache, abstol, adaptive::Bool, cont
 
     error_norm = 2 * abstol
 
+    # Early terminate if non-adaptive
     adaptive || return sol_nlprob, sol_nlprob.retcode, error_norm
 
     info::ReturnCode.T = sol_nlprob.retcode
