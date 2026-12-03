@@ -1,12 +1,223 @@
 using BoundaryValueDiffEqMIRK
+import ADTypes
 using ADTypes: AutoFiniteDiff, AutoSparse
 using BoundaryValueDiffEqCore: BVPJacobianAlgorithm, DefectControl, GlobalErrorControl,
     __split_kwargs,
     HybridErrorControl, SequentialErrorControl
 using RecursiveArrayTools: DiffEqArray, VectorOfArray
 import SciMLBase
-using SciMLBase: BVProblem, ODEFunction, TwoPointBVProblem, init, remake, solve
+using SciMLBase: BVPFunction, BVProblem, ODEFunction, TwoPointBVProblem, init, remake, solve
+using SparseArrays: sparse
 using Test
+
+struct JacobianOnlySparsityDetector <: ADTypes.AbstractSparsityDetector end
+function ADTypes.jacobian_sparsity(f!, y, x, ::JacobianOnlySparsityDetector)
+    return sparse(trues(length(y), length(x)))
+end
+function ADTypes.jacobian_sparsity(f, x, ::JacobianOnlySparsityDetector)
+    return sparse(trues(length(f(x)), length(x)))
+end
+
+struct HessianCapableSparsityDetector <: ADTypes.AbstractSparsityDetector end
+function ADTypes.hessian_sparsity(f, x, ::HessianCapableSparsityDetector)
+    return sparse(trues(length(x), length(x)))
+end
+
+@testset "Finite-difference Hessian fallback warning" begin
+    using ADTypes: KnownHessianSparsityDetector
+    using OptimizationIpopt
+    using SparseArrays: sparse
+
+    function zero_dynamics!(du, u, p, t)
+        return fill!(du, 0)
+    end
+    function fixed_boundary!(resid, u, p, t)
+        resid .= u(0.0) .- (1.5, 2.5)
+        return nothing
+    end
+    function cubic_cost(u, p)
+        x, y = u(0.0)
+        return x^3 + x * y + 3 * y^2
+    end
+    prob = BVProblem(
+        BVPFunction(zero_dynamics!, fixed_boundary!; cost = cubic_cost),
+        [1.5, 2.5], (0.0, 1.0)
+    )
+    fd = AutoFiniteDiff()
+    # Use a dense Hessian pattern for the two states at three mesh points.
+    hessian_sparsity = KnownHessianSparsityDetector(sparse(trues(6, 6)))
+    jac_alg = BVPJacobianAlgorithm(
+        AutoSparse(fd; sparsity_detector = hessian_sparsity);
+        bc_diffmode = fd, nonbc_diffmode = fd
+    )
+    alg = MIRK4(; jac_alg, optimize = IpoptOptimizer(; hessian_approximation = "exact"))
+
+    sol = @test_logs (:warn, r"missing_second_order_ad") match_mode = :any solve(
+        prob, alg; dt = 0.5, adaptive = false
+    )
+    @test SciMLBase.successful_retcode(sol)
+    @test all(u -> u ≈ [1.5, 2.5], sol.u)
+end
+
+@testset "Explicit second-order AD in a MIRK optimization solve" begin
+    using ADTypes: AutoForwardDiff, KnownHessianSparsityDetector
+    using DifferentiationInterface: SecondOrder
+    using Logging: Warn
+    using OptimizationIpopt
+    using SparseArrays: sparse
+
+    function zero_dynamics!(du, u, p, t)
+        return fill!(du, 0)
+    end
+    function boundary!(resid, u, p, t)
+        return resid[1] = u(0.0)[1]^2 - 2.25
+    end
+    function cubic_cost(u, p)
+        x, y = u(0.0)
+        return x^3 + x * y + 3 * y^2 - 16.5 * y
+    end
+    prob = BVProblem(
+        BVPFunction(zero_dynamics!, boundary!; cost = cubic_cost, bcresid_prototype = zeros(1)),
+        [1.25, 2.0], (0.0, 1.0)
+    )
+    pair = SecondOrder(AutoForwardDiff(; chunksize = 1), AutoForwardDiff())
+    hessian_pattern = sparse(trues(6, 6))
+    sparse_pair = AutoSparse(
+        pair; sparsity_detector = KnownHessianSparsityDetector(hessian_pattern)
+    )
+    configurations = (
+        (
+            "Separate boundary backend",
+            BVPJacobianAlgorithm(; bc_diffmode = AutoFiniteDiff(), nonbc_diffmode = pair),
+            nothing,
+        ),
+        ("Shared Hessian-only detector", BVPJacobianAlgorithm(sparse_pair), hessian_pattern),
+    )
+
+    @testset "$name" for (name, jac_alg, pattern) in configurations
+        alg = MIRK4(; jac_alg, optimize = IpoptOptimizer(; hessian_approximation = "exact"))
+        sol = @test_logs min_level = Warn solve(prob, alg; dt = 0.5, adaptive = false)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(u -> u ≈ [1.5, 2.5], sol.u)
+
+        opt_cache = sol.original.cache
+        if pattern !== nothing
+            @test opt_cache.f.lag_hess_prototype == pattern
+        end
+        hess = float.(opt_cache.f.lag_hess_prototype)
+        multipliers = zeros(length(opt_cache.ucons))
+        multipliers[1] = 3
+        # The objective and the weighted boundary constraint both act on the first mesh point.
+        opt_cache.f.lag_h(hess, repeat([1.5, 2.5], length(sol.u)), 2.0, multipliers)
+        expected = zeros(size(hess))
+        expected[1:2, 1:2] .= [24.0 2.0; 2.0 12.0]
+        @test hess ≈ expected
+    end
+end
+
+@testset "MIRK optimization derivative structure" begin
+    using ADTypes: AutoForwardDiff, KnownHessianSparsityDetector
+    using DifferentiationInterface: SecondOrder
+    using OptimizationIpopt
+    using SparseArrays: nnz, nzrange, rowvals, sparse
+
+    zero_dynamics!(du, u, p, t) = fill!(du, 0)
+    pair = SecondOrder(AutoForwardDiff(; chunksize = 1), AutoForwardDiff())
+    sparse_pair = AutoSparse(
+        pair; sparsity_detector = KnownHessianSparsityDetector(sparse(trues(6, 6)))
+    )
+    optimize = IpoptOptimizer(; hessian_approximation = "exact")
+
+    @testset "Hessian detector on the collocation backend" begin
+        function boundary!(resid, u, p, t)
+            resid .= u(0.0) .- (1.5, 2.5)
+            return nothing
+        end
+        function cost(u, p)
+            x, y = u(0.0)
+            return x^2 + max(y - 1, 0)^4
+        end
+        prob = BVProblem(
+            BVPFunction(zero_dynamics!, boundary!; cost, bcresid_prototype = zeros(2)),
+            [1.5, 0.5], (0.0, 1.0); lb = [-Inf, -Inf], ub = [Inf, 3.0]
+        )
+        jac_alg = BVPJacobianAlgorithm(; bc_diffmode = AutoForwardDiff(), nonbc_diffmode = sparse_pair)
+        sol = solve(prob, MIRK4(; jac_alg, optimize); dt = 0.5, adaptive = false)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(u -> u ≈ [1.5, 2.5], sol.u)
+
+        opt_sol = sol.original
+        opt_cache = opt_sol.cache
+        hess = float.(opt_cache.f.lag_hess_prototype)
+        opt_cache.f.lag_h(hess, opt_sol.u, 1.0, zeros(length(opt_cache.ucons)))
+        @test hess[2, 2] ≈ 27.0
+    end
+
+    @testset "Boundary Jacobian with an initially zero derivative" begin
+        function boundary!(resid, u, p, t)
+            x, y = u(0.0)
+            return resid[1] = x + y^2 - 7.75
+        end
+        cost(u, p) = (u(0.0)[2] - 2.5)^2
+        prob = BVProblem(
+            BVPFunction(zero_dynamics!, boundary!; cost, bcresid_prototype = zeros(1)),
+            [7.75, 0.0], (0.0, 1.0)
+        )
+        jac_alg = BVPJacobianAlgorithm(sparse_pair)
+        sol = solve(prob, MIRK4(; jac_alg, optimize); dt = 0.5, adaptive = false)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(u -> u ≈ [1.5, 2.5], sol.u)
+        prototype = sol.original.cache.f.cons_jac_prototype
+        @test 1 in rowvals(prototype)[nzrange(prototype, 2)]
+    end
+
+    @testset "Jacobian-only detector uses default Hessian sparsity" begin
+        function boundary!(resid, u, p, t)
+            resid .= u(0.0) .- (1.5, 2.5)
+            return nothing
+        end
+        function cost(u, p)
+            x, y = u(0.0)
+            return x^3 + x * y + 3 * y^2
+        end
+        prob = BVProblem(
+            BVPFunction(zero_dynamics!, boundary!; cost, bcresid_prototype = zeros(2)),
+            [1.5, 2.5], (0.0, 1.0)
+        )
+        jac_mode = AutoSparse(
+            AutoForwardDiff(); sparsity_detector = JacobianOnlySparsityDetector()
+        )
+        hessian_mode = AutoSparse(
+            AutoForwardDiff(); sparsity_detector = HessianCapableSparsityDetector()
+        )
+        @test BoundaryValueDiffEqMIRK.__mirk_hessian_sparsity_mode(jac_mode) === nothing
+        @test BoundaryValueDiffEqMIRK.__mirk_hessian_sparsity_mode(hessian_mode) === hessian_mode
+        jac_alg = BVPJacobianAlgorithm(jac_mode)
+        sol = solve(prob, MIRK4(; jac_alg, optimize); dt = 0.5, adaptive = false)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(u -> u ≈ [1.5, 2.5], sol.u)
+    end
+
+    @testset "Endpoint boundary Jacobian remains structurally sparse" begin
+        function boundary!(resid, u, p, t)
+            resid .= u(0.0) .- (1.5, 2.5)
+            return nothing
+        end
+        function cost(u, p)
+            x, y = u(0.0)
+            return (x - 1.5)^2 + (y - 2.5)^2
+        end
+        prob = BVProblem(
+            BVPFunction(zero_dynamics!, boundary!; cost, bcresid_prototype = zeros(2)),
+            [1.5, 2.5], (0.0, 1.0)
+        )
+        sol = solve(prob, MIRK4(; optimize); dt = 0.5, adaptive = false)
+        @test SciMLBase.successful_retcode(sol)
+        prototype = sol.original.cache.f.cons_jac_prototype
+        @test nnz(prototype[1:2, 1:2]) == 2
+        @test nnz(prototype[1:2, 3:end]) == 0
+    end
+end
 
 for order in (2, 3, 4, 5, 6)
     s = Symbol("MIRK$(order)")
@@ -656,7 +867,8 @@ end
         simplependulum!, bc!, [pi / 2, pi / 2], tspan,
         lcons = [-10.0, -10.0], ucons = [10.0, 10.0]
     )
-    @test_nowarn sol = solve(prob, MIRK4(; optimize = IpoptOptimizer()), dt = 0.05)
+    sol = @test_nowarn solve(prob, MIRK4(; optimize = IpoptOptimizer()), dt = 0.05)
+    @test SciMLBase.successful_retcode(sol)
 end
 
 # https://github.com/SciML/BoundaryValueDiffEq.jl/pull/473
@@ -681,7 +893,8 @@ end
     prob = BVProblem(
         simplependulum!, bc!, [pi / 2, pi / 2], tspan
     )
-    @test_nowarn solve(prob, MIRK4(; optimize = IpoptOptimizer()), dt = 0.05)
+    sol = @test_nowarn solve(prob, MIRK4(; optimize = IpoptOptimizer()), dt = 0.05)
+    @test SciMLBase.successful_retcode(sol)
 end
 
 @testset "Test initial guess" begin
