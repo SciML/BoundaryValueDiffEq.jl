@@ -1,4 +1,5 @@
 [deps]
+BVPInterface = "349b9a96-74d8-4082-8332-dd34ffd0a01f"
 BoundaryValueDiffEq = "764a87c0-6b3e-53db-9096-fe964310641d"
 BoundaryValueDiffEqAscher = "7227322d-7511-4e07-9247-ad6ff830280e"
 BoundaryValueDiffEqCore = "56b672f2-a5fe-4263-ab2d-da677488eb3a"
@@ -25,6 +26,7 @@ BoundaryValueDiffEqMIRKN = {path = "../../lib/BoundaryValueDiffEqMIRKN"}
 BoundaryValueDiffEqShooting = {path = "../../lib/BoundaryValueDiffEqShooting"}
 
 [compat]
+BVPInterface = "0.1"
 BoundaryValueDiffEq = "5"
 BoundaryValueDiffEqAscher = "1"
 BoundaryValueDiffEqCore = "2"

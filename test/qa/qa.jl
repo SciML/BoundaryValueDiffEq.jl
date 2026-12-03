@@ -4,10 +4,11 @@ using SciMLBase
 using JET
 using Test
 
-# ExplicitImports only analyzes an extension module once it has been materialized,
-# which requires its trigger weakdep to be loaded. Without this, the QA checks
-# silently skip BoundaryValueDiffEqODEInterfaceExt entirely.
+# Load the weak dependencies so ExplicitImports analyzes both extensions.
+using BVPInterface
 using ODEInterface
+
+@test Base.get_extension(BoundaryValueDiffEq, :BoundaryValueDiffEqBVPInterfaceExt) !== nothing
 
 include("reexports.jl")
 
@@ -21,18 +22,17 @@ run_qa(
         all_qualified_accesses_are_public = (;
             ignore = (
                 # ForwardDiff declares no `public` names at all (it exports only
-                # `DiffResults`), so its documented in-place AD entry point has no
-                # public spelling to switch to.
+                # `DiffResults`), including for these documented in-place AD calls.
+                :gradient!,
                 :jacobian!,
             ),
         ),
         all_explicit_imports_are_public = (;
             ignore = (
-                # ODEInterface has no `export` statements and no `public`
-                # declarations anywhere; its entire documented API -- solver
-                # entry points, option keys, and solution accessors -- is
-                # non-public by ExplicitImports' definition. There is no public
-                # spelling for any of these names.
+                # ODEInterface and BVPInterface have no `export` statements or `public`
+                # declarations. Their documented API includes solver
+                # entry points, option keys, and solution accessors that
+                # ExplicitImports treats as non-public.
                 :Bvpm2,
                 :OPT_ADDGRIDPOINTS,
                 :OPT_BVPCLASS,
@@ -45,6 +45,7 @@ run_qa(
                 :OPT_RHS_CALLMODE,
                 :OPT_RTOL,
                 :OPT_SINGULARTERM,
+                :OPT_SUBINTERVALS,
                 :OPT_SOLMETHOD,
                 :OptionsODE,
                 :RHS_CALL_INSITU,
@@ -54,7 +55,9 @@ run_qa(
                 :bvpm2_solve,
                 :bvpsol,
                 :colnew,
+                :colsys,
                 :evalSolution,
+                :getSolutionGrid,
             ),
         ),
     ),
