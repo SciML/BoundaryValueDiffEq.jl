@@ -90,9 +90,9 @@ end
 end
 
 @inline function interpolant!(
-        z::AbstractArray, cache::FIRKCacheNested{iip, T, diffcache, fit_parameters},
+        z::AbstractArray, cache::FIRKCacheNested{iip, T, DC},
         t, mesh, mesh_dt, ::Type{Val{0}}
-    ) where {iip, T, diffcache, fit_parameters}
+    ) where {iip, T, DC}
     (; f, ITU, nest_prob, alg) = cache
     (; q_coeff) = ITU
 
@@ -108,8 +108,9 @@ end
     nest_nlsolve_alg = __concrete_solve_algorithm(nest_prob, alg.nlsolve)
     nestprob_p = zeros(T, cache.M + 2)
 
-    yᵢ = copy(cache.y[j].du)
-    yᵢ₊₁ = copy(cache.y[j + 1].du)
+    trait = DC()
+    yᵢ = copy(_collocation_tmp(cache.y[j], z, trait))
+    yᵢ₊₁ = copy(_collocation_tmp(cache.y[j + 1], z, trait))
 
     if iip
         dyᵢ = similar(yᵢ)
@@ -124,22 +125,22 @@ end
 
     nestprob_p[1] = mesh[j]
     nestprob_p[2] = mesh_dt[j]
-    nestprob_p[3:end] .= ifelse(fit_parameters, vcat(yᵢ, __tunable_part(cache.p)), yᵢ)
+    nestprob_p[3:end] .= yᵢ
 
     _nestprob = remake(nest_prob, p = nestprob_p)
     nestsol = __solve(_nestprob, nest_nlsolve_alg; alg.nested_nlsolve_kwargs...)
     K = nestsol.u
 
-    z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, @view(K[1:length_z, :])) # Evaluate q(x) at midpoints
+    z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, K) # Evaluate q(x) at midpoints
     S_coeffs = get_S_coeffs(h, yᵢ, yᵢ₊₁, z₁, dyᵢ, dyᵢ₊₁, z₁′)
 
-    return S_interpolate!(z, τ, S_coeffs)
+    return S_interpolate!(z, τ, @view(S_coeffs[1:length_z, :]))
 end
 
 @inline function interpolant!(
-        dz::AbstractArray, cache::FIRKCacheNested{iip, T, diffcache, fit_parameters},
+        dz::AbstractArray, cache::FIRKCacheNested{iip, T, DC},
         t, mesh, mesh_dt, ::Type{Val{1}}
-    ) where {iip, T, diffcache, fit_parameters}
+    ) where {iip, T, DC}
     (; f, ITU, nest_prob, alg) = cache
     (; q_coeff) = ITU
 
@@ -155,8 +156,9 @@ end
     nest_nlsolve_alg = __concrete_solve_algorithm(nest_prob, alg.nlsolve)
     nestprob_p = zeros(T, cache.M + 2)
 
-    yᵢ = copy(cache.y[j].du)
-    yᵢ₊₁ = copy(cache.y[j + 1].du)
+    trait = DC()
+    yᵢ = copy(_collocation_tmp(cache.y[j], dz, trait))
+    yᵢ₊₁ = copy(_collocation_tmp(cache.y[j + 1], dz, trait))
 
     if iip
         dyᵢ = similar(yᵢ)
@@ -171,16 +173,16 @@ end
 
     nestprob_p[1] = mesh[j]
     nestprob_p[2] = mesh_dt[j]
-    nestprob_p[3:end] .= ifelse(fit_parameters, vcat(yᵢ, __tunable_part(cache.p)), yᵢ)
+    nestprob_p[3:end] .= yᵢ
 
     _nestprob = remake(nest_prob, p = nestprob_p)
     nestsol = __solve(_nestprob, nest_nlsolve_alg; alg.nested_nlsolve_kwargs...)
     K = nestsol.u
 
-    z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, @view(K[1:length_dz, :]))
+    z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, K)
     S_coeffs = get_S_coeffs(h, yᵢ, yᵢ₊₁, z₁, dyᵢ, dyᵢ₊₁, z₁′)
 
-    return dS_interpolate!(dz, τ, S_coeffs)
+    return dS_interpolate!(dz, τ, @view(S_coeffs[1:length_dz, :]))
 end
 
 ## Expanded
@@ -234,9 +236,9 @@ end
 end
 
 @inline function interpolant!(
-        z::AbstractArray, cache::FIRKCacheExpand{iip},
+        z::AbstractArray, cache::FIRKCacheExpand{iip, T, DC},
         t, mesh, mesh_dt, ::Type{Val{0}}
-    ) where {iip}
+    ) where {iip, T, DC}
     j = interval(mesh, t)
     h = mesh_dt[j]
     lf = (length(cache.y₀.u) - 1) / (length(cache.y) - 1)
@@ -249,12 +251,12 @@ end
     (; f, M, stage, p, ITU) = cache
     (; q_coeff) = ITU
 
-    K = safe_similar(cache.y[1].du, M, stage)
-
+    trait = DC()
     ctr_y = (j - 1) * (stage + 1) + 1
 
-    yᵢ = cache.y[ctr_y].du
-    yᵢ₊₁ = cache.y[ctr_y + stage + 1].du
+    yᵢ = _collocation_tmp(cache.y[ctr_y], z, trait)
+    yᵢ₊₁ = _collocation_tmp(cache.y[ctr_y + stage + 1], z, trait)
+    K = safe_similar(yᵢ, M, stage)
 
     if iip
         dyᵢ = similar(yᵢ)
@@ -269,19 +271,19 @@ end
 
     # Load interpolation residual
     for jj in 1:stage
-        K[1:length_z, jj] = cache.y[ctr_y + jj].du
+        K[:, jj] = _collocation_tmp(cache.y[ctr_y + jj], z, trait)
     end
 
-    z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, @view(K[1:length_z, :])) # Evaluate q(x) at midpoints
+    z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, K) # Evaluate q(x) at midpoints
     S_coeffs = get_S_coeffs(h, yᵢ, yᵢ₊₁, z₁, dyᵢ, dyᵢ₊₁, z₁′)
 
-    return S_interpolate!(z, τ, S_coeffs)
+    return S_interpolate!(z, τ, @view(S_coeffs[1:length_z, :]))
 end
 
 @inline function interpolant!(
-        dz::AbstractArray, cache::FIRKCacheExpand{iip},
+        dz::AbstractArray, cache::FIRKCacheExpand{iip, T, DC},
         t, mesh, mesh_dt, ::Type{Val{1}}
-    ) where {iip}
+    ) where {iip, T, DC}
     j = interval(mesh, t)
     h = mesh_dt[j]
     lf = (length(cache.y₀.u) - 1) / (length(cache.y) - 1)
@@ -294,12 +296,12 @@ end
     (; f, M, stage, p, ITU) = cache
     (; q_coeff) = ITU
 
-    K = safe_similar(cache.y[1].du, M, stage)
-
+    trait = DC()
     ctr_y = (j - 1) * (stage + 1) + 1
 
-    yᵢ = cache.y[ctr_y].du
-    yᵢ₊₁ = cache.y[ctr_y + stage + 1].du
+    yᵢ = _collocation_tmp(cache.y[ctr_y], dz, trait)
+    yᵢ₊₁ = _collocation_tmp(cache.y[ctr_y + stage + 1], dz, trait)
+    K = safe_similar(yᵢ, M, stage)
 
     if iip
         dyᵢ = similar(yᵢ)
@@ -314,13 +316,13 @@ end
 
     # Load interpolation residual
     for jj in 1:stage
-        K[1:length_dz, jj] = cache.y[ctr_y + jj].du
+        K[:, jj] = _collocation_tmp(cache.y[ctr_y + jj], dz, trait)
     end
 
-    z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, @view(K[1:length_dz, :])) # Evaluate q(x) at midpoints
+    z₁, z₁′ = eval_q(yᵢ, 0.5, h, q_coeff, K) # Evaluate q(x) at midpoints
     S_coeffs = get_S_coeffs(h, yᵢ, yᵢ₊₁, z₁, dyᵢ, dyᵢ₊₁, z₁′)
 
-    return dS_interpolate!(dz, τ, S_coeffs)
+    return dS_interpolate!(dz, τ, @view(S_coeffs[1:length_dz, :]))
 end
 
 @inline __build_interpolation(

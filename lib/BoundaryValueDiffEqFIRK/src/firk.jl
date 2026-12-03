@@ -125,14 +125,11 @@ function init_nested(
         optimize_kwargs = (; abstol), verbose = DEFAULT_VERBOSE, kwargs...
     )
     verbose_spec = _process_verbose_param(verbose)
-    @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
-
     iip = isinplace(prob)
     @assert (iip || isnothing(alg.optimize)) "Out-of-place constraints don't allow optimization solvers "
     if adaptive && isa(alg, FIRKNoAdaptivity)
         error("Algorithm doesn't support adaptivity. Please choose a higher order algorithm.")
     end
-    diffcache = __cache_trait(alg.jac_alg)
     tune_parameters = haskey(prob.kwargs, :tune_parameters)
     if tune_parameters
         prob.p isa SciMLBase.NullParameters &&
@@ -149,6 +146,8 @@ function init_nested(
         M,
         Nig,
         u0 = __extract_problem_details(prob; dt, check_positive_dt = true, tune_parameters)
+    @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
+    diffcache = __cache_trait(alg.jac_alg)
     mesh = __extract_mesh(prob.u0, t₀, t₁, Nig)
     mesh_dt = diff(mesh)
 
@@ -214,19 +213,19 @@ function init_nested(
         bc = if u0 isa AbstractVector
         if tune_parameters && SciMLStructures.isscimlstructure(prob.p)
             tunable_part, repack, _ = SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.p)
-            l_parameters = length(tunable_part)
+            nstate = M - length(tunable_part)
             vecf! = function (du, u, p, t)
-                _p = repack(@view(u[(end - l_parameters + 1):end]))
-                prob.f(du, u, _p, t)
-                return du[(end - l_parameters + 1):end] .= 0
+                _p = repack(@view(u[(nstate + 1):end]))
+                @views prob.f(du[1:nstate], u[1:nstate], _p, t)
+                return du[(nstate + 1):end] .= 0
             end
             vecbc! = prob.f.bc
             vecf!, vecbc!
         elseif tune_parameters
-            l_parameters = length(prob.p)
+            nstate = M - length(prob.p)
             vecf! = function (du, u, p, t)
-                prob.f(du, u, @view(u[(end - l_parameters + 1):end]), t)
-                return du[(end - l_parameters + 1):end] .= 0
+                @views prob.f(du[1:nstate], u[1:nstate], u[(nstate + 1):end], t)
+                return du[(nstate + 1):end] .= 0
             end
             vecbc! = prob.f.bc
             vecf!, vecbc!
@@ -305,13 +304,11 @@ function init_expanded(
         optimize_kwargs = (; abstol), verbose = DEFAULT_VERBOSE, kwargs...
     )
     verbose_spec = _process_verbose_param(verbose)
-    @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
     iip = isinplace(prob)
     @assert (iip || isnothing(alg.optimize)) "Out-of-place constraints don't allow optimization solvers "
     if adaptive && isa(alg, FIRKNoAdaptivity)
         error("Algorithm $(alg) doesn't support adaptivity. Please choose a higher order algorithm.")
     end
-    diffcache = __cache_trait(alg.jac_alg)
     tune_parameters = haskey(prob.kwargs, :tune_parameters)
     if tune_parameters
         prob.p isa SciMLBase.NullParameters &&
@@ -327,6 +324,8 @@ function init_expanded(
         M,
         Nig,
         u0 = __extract_problem_details(prob; dt, check_positive_dt = true, tune_parameters)
+    @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
+    diffcache = __cache_trait(alg.jac_alg)
     mesh = __extract_mesh(prob.u0, t₀, t₁, Nig)
     mesh_dt = diff(mesh)
 
@@ -393,19 +392,19 @@ function init_expanded(
         bc = if u0 isa AbstractVector
         if tune_parameters && SciMLStructures.isscimlstructure(prob.p)
             tunable_part, repack, _ = SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.p)
-            l_parameters = length(tunable_part)
+            nstate = M - length(tunable_part)
             vecf! = function (du, u, p, t)
-                _p = repack(@view(u[(end - l_parameters + 1):end]))
-                prob.f(du, u, _p, t)
-                return du[(end - l_parameters + 1):end] .= 0
+                _p = repack(@view(u[(nstate + 1):end]))
+                @views prob.f(du[1:nstate], u[1:nstate], _p, t)
+                return du[(nstate + 1):end] .= 0
             end
             vecbc! = prob.f.bc
             vecf!, vecbc!
         elseif tune_parameters
-            l_parameters = length(prob.p)
+            nstate = M - length(prob.p)
             vecf! = function (du, u, p, t)
-                prob.f(du, u, @view(u[(end - l_parameters + 1):end]), t)
-                return du[(end - l_parameters + 1):end] .= 0
+                @views prob.f(du[1:nstate], u[1:nstate], u[(nstate + 1):end], t)
+                return du[(nstate + 1):end] .= 0
             end
             vecbc! = prob.f.bc
             vecf!, vecbc!
