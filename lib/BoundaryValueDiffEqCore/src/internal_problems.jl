@@ -1,19 +1,6 @@
 @inline __default_cost(::Nothing) = (x, p) -> 0.0
 @inline __default_cost(f) = f
 
-@inline __optimization_second_order_ad(ad) = SecondOrder(ad, ad)
-@inline __optimization_second_order_ad(ad::SecondOrder) = ad
-@inline __optimization_second_order_ad(ad::AutoZygote) = SecondOrder(AutoForwardDiff(), ad)
-@inline __optimization_second_order_ad(ad::AutoSymbolics) = ad
-@inline __optimization_second_order_ad(ad::SciMLBase.NoAD) = ad
-
-@inline function __optimization_ad(diffmode, detector_diffmode = diffmode)
-    return AutoSparse(
-        __optimization_second_order_ad(get_dense_ad(diffmode)),
-        sparsity_detector = __default_sparsity_detector(detector_diffmode)
-    )
-end
-
 """
     __build_cost(fun, cache, mesh, M; tune_parameters = false, p = nothing)
 
@@ -111,6 +98,14 @@ function integral(fun, domain)
     return sol.u
 end
 
+@inline function __optimization_second_order_ad(diffmode, sparsity_diffmode = diffmode)
+    dense_ad = get_dense_ad(diffmode)
+    return AutoSparse(
+        SecondOrder(dense_ad, dense_ad),
+        sparsity_detector = __default_sparsity_detector(sparsity_diffmode)
+    )
+end
+
 """
     __construct_internal_problem
 
@@ -125,14 +120,16 @@ function __construct_internal_problem(
     iip = SciMLBase.isinplace(prob)
     if !isnothing(alg.nlsolve) || (isnothing(alg.nlsolve) && isnothing(alg.optimize))
         nlf = NonlinearFunction{iip}(
-            loss; jac = jac, resid_prototype = resid_prototype,
-            jac_prototype = jac_prototype
+            loss; jac, resid_prototype,
+            jac_prototype
         )
         return __internal_nlsolve_problem(prob, resid_prototype, y, nlf, y, p)
     else
         optf = OptimizationFunction{true}(
             cost_fun,
-            __optimization_ad(alg.jac_alg.nonbc_diffmode, alg.jac_alg.diffmode),
+            __optimization_second_order_ad(
+                alg.jac_alg.nonbc_diffmode, alg.jac_alg.diffmode
+            ),
             cons = loss,
             cons_j = jac,
             cons_jac_prototype = sparse(jac_prototype)
@@ -141,7 +138,7 @@ function __construct_internal_problem(
         lb, ub = __extract_lb_ub(prob, T, M, N)
 
         return __internal_optimization_problem(
-            prob, optf, y, p; lcons = lcons, ucons = ucons, lb = lb, ub = ub
+            prob, optf, y, p; lcons, ucons, lb, ub
         )
     end
 end
@@ -154,14 +151,14 @@ function __construct_internal_problem(
     iip = SciMLBase.isinplace(prob)
     if !isnothing(alg.nlsolve) || (isnothing(alg.nlsolve) && isnothing(alg.optimize))
         nlf = NonlinearFunction{iip}(
-            loss; jac = jac, resid_prototype = resid_prototype,
-            jac_prototype = jac_prototype
+            loss; jac, resid_prototype,
+            jac_prototype
         )
         return __internal_nlsolve_problem(prob, resid_prototype, y, nlf, y, p)
     else
         optf = OptimizationFunction{true}(
             cost_fun,
-            __optimization_ad(alg.jac_alg.diffmode),
+            __optimization_second_order_ad(alg.jac_alg.diffmode),
             cons = loss,
             cons_j = jac,
             cons_jac_prototype = sparse(jac_prototype)
@@ -170,7 +167,7 @@ function __construct_internal_problem(
         lb, ub = __extract_lb_ub(prob, T, M, N)
 
         return __internal_optimization_problem(
-            prob, optf, y, p; lcons = lcons, ucons = ucons, lb = lb, ub = ub
+            prob, optf, y, p; lcons, ucons, lb, ub
         )
     end
 end
@@ -184,14 +181,14 @@ function __construct_internal_problem(
     T = eltype(y)
     if !isnothing(alg.nlsolve) || (isnothing(alg.nlsolve) && isnothing(alg.optimize))
         nlf = NonlinearFunction{iip}(
-            loss; jac = jac, resid_prototype = resid_prototype,
-            jac_prototype = jac_prototype
+            loss; jac, resid_prototype,
+            jac_prototype
         )
         return __internal_nlsolve_problem(prob, resid_prototype, y, nlf, y, p)
     else
         optf = OptimizationFunction{iip}(
             __default_cost(prob.f.cost),
-            __optimization_ad(alg.jac_alg.diffmode),
+            __optimization_second_order_ad(alg.jac_alg.diffmode),
             cons = loss,
             cons_j = jac,
             cons_jac_prototype = sparse(jac_prototype)
@@ -200,7 +197,7 @@ function __construct_internal_problem(
         lb, ub = __extract_lb_ub(prob, T, M, N)
 
         return __internal_optimization_problem(
-            prob, optf, y, p; lcons = lcons, ucons = ucons, lb = lb, ub = ub
+            prob, optf, y, p; lcons, ucons, lb, ub
         )
     end
 end
@@ -224,14 +221,14 @@ function __construct_internal_problem(
     T = eltype(y)
     if !isnothing(alg.nlsolve) || (isnothing(alg.nlsolve) && isnothing(alg.optimize))
         nlf = NonlinearFunction{true}(
-            loss; jac = jac, resid_prototype = resid_prototype,
-            jac_prototype = jac_prototype
+            loss; jac, resid_prototype,
+            jac_prototype
         )
         return __internal_nlsolve_problem(prob, resid_prototype, y, nlf, y, p)
     else
         optf = OptimizationFunction{true}(
             __default_cost(prob.f.cost),
-            __optimization_ad(alg.jac_alg.nonbc_diffmode),
+            __optimization_second_order_ad(alg.jac_alg.nonbc_diffmode),
             cons = loss,
             cons_j = jac,
             cons_jac_prototype = sparse(jac_prototype)
@@ -240,7 +237,7 @@ function __construct_internal_problem(
         lb, ub = __extract_lb_ub(prob, T, M, N)
 
         return __internal_optimization_problem(
-            prob, optf, y, p; lcons = lcons, ucons = ucons, lb = lb, ub = ub
+            prob, optf, y, p; lcons, ucons, lb, ub
         )
     end
 end
@@ -252,14 +249,16 @@ function __construct_internal_problem(
     #iip = SciMLBase.isinplace(prob)
     if !isnothing(alg.nlsolve) || (isnothing(alg.nlsolve) && isnothing(alg.optimize))
         nlf = NonlinearFunction{true}(
-            loss; jac = jac, resid_prototype = resid_prototype,
-            jac_prototype = jac_prototype
+            loss; jac, resid_prototype,
+            jac_prototype
         )
         return __internal_nlsolve_problem(prob, resid_prototype, y, nlf, y, p)
     else
         optf = OptimizationFunction{true}(
             __default_cost(prob.f.cost),
-            __optimization_ad(alg.jac_alg.diffmode, alg.jac_alg.nonbc_diffmode),
+            __optimization_second_order_ad(
+                alg.jac_alg.diffmode, alg.jac_alg.nonbc_diffmode
+            ),
             cons = loss,
             cons_j = jac,
             cons_jac_prototype = sparse(jac_prototype)
@@ -268,7 +267,7 @@ function __construct_internal_problem(
         lb, ub = __extract_lb_ub(prob, T, M, N)
 
         return __internal_optimization_problem(
-            prob, optf, y, p; lcons = lcons, ucons = ucons, lb = lb, ub = ub
+            prob, optf, y, p; lcons, ucons, lb, ub
         )
     end
 end
@@ -282,14 +281,14 @@ function __construct_internal_problem(
     iip = SciMLBase.isinplace(prob)
     if !isnothing(alg.nlsolve) || (isnothing(alg.nlsolve) && isnothing(alg.optimize))
         nlf = NonlinearFunction{iip}(
-            loss; jac = jac, resid_prototype = resid_prototype,
-            jac_prototype = jac_prototype
+            loss; jac, resid_prototype,
+            jac_prototype
         )
         return __internal_nlsolve_problem(prob, resid_prototype, y, nlf, y, p)
     else
         optf = OptimizationFunction{iip}(
             __default_cost(prob.f.cost),
-            __optimization_ad(alg.jac_alg.nonbc_diffmode),
+            __optimization_second_order_ad(alg.jac_alg.nonbc_diffmode),
             cons = loss,
             cons_j = jac,
             cons_jac_prototype = sparse(jac_prototype)
@@ -298,7 +297,7 @@ function __construct_internal_problem(
         lb, ub = __extract_lb_ub(prob, T, M, N)
 
         return __internal_optimization_problem(
-            prob, optf, y, p; lcons = lcons, ucons = ucons, lb = lb, ub = ub
+            prob, optf, y, p; lcons, ucons, lb, ub
         )
     end
 end
@@ -310,14 +309,16 @@ function __construct_internal_problem(
     iip = SciMLBase.isinplace(prob)
     if !isnothing(alg.nlsolve) || (isnothing(alg.nlsolve) && isnothing(alg.optimize))
         nlf = NonlinearFunction{iip}(
-            loss; jac = jac, resid_prototype = resid_prototype,
-            jac_prototype = jac_prototype
+            loss; jac, resid_prototype,
+            jac_prototype
         )
         return __internal_nlsolve_problem(prob, resid_prototype, y, nlf, y, p)
     else
         optf = OptimizationFunction{true}(
             __default_cost(prob.f),
-            __optimization_ad(alg.jac_alg.diffmode, alg.jac_alg.nonbc_diffmode),
+            __optimization_second_order_ad(
+                alg.jac_alg.diffmode, alg.jac_alg.nonbc_diffmode
+            ),
             cons = loss,
             cons_j = jac,
             cons_jac_prototype = sparse(jac_prototype)
@@ -326,7 +327,7 @@ function __construct_internal_problem(
         lb, ub = __extract_lb_ub(prob, T, M, N)
 
         return __internal_optimization_problem(
-            prob, optf, y, p; lcons = lcons, ucons = ucons, lb = lb, ub = ub
+            prob, optf, y, p; lcons, ucons, lb, ub
         )
     end
 end

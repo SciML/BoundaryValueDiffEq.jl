@@ -1,13 +1,28 @@
 using BoundaryValueDiffEqCore
+using SciMLBase
 using Test
 
 module ExternalBVPAlgorithmExtension
-    using BoundaryValueDiffEqCore
+    using BoundaryValueDiffEqCore, SciMLBase
 
     struct ExternalBVPAlgorithm <: BoundaryValueDiffEqCore.AbstractBoundaryValueDiffEqAlgorithm end
     struct ExternalBVPCache{P} <: BoundaryValueDiffEqCore.AbstractBoundaryValueDiffEqCache
         prob::P
+        init_arg::Symbol
+        adaptive::Bool
     end
+
+    SciMLBase.__init(
+        prob::SciMLBase.AbstractBVProblem, ::ExternalBVPAlgorithm, init_arg::Symbol;
+        adaptive = true, kwargs...
+    ) = ExternalBVPCache(prob, init_arg, adaptive)
+
+    SciMLBase.solve!(cache::ExternalBVPCache) =
+        (; cache.prob, cache.init_arg, cache.adaptive)
+
+    struct ExternalCombinedErrorControl <: BoundaryValueDiffEqCore.AbstractErrorControl end
+
+    BoundaryValueDiffEqCore.__use_both_error_control(::ExternalCombinedErrorControl) = true
 end
 
 @testset "AbstractBoundaryValueDiffEqAlgorithm extension interface" begin
@@ -15,6 +30,28 @@ end
     BoundaryValueDiffEqCore.AbstractBoundaryValueDiffEqAlgorithm
     @test ExternalBVPAlgorithmExtension.ExternalBVPCache <:
     BoundaryValueDiffEqCore.AbstractBoundaryValueDiffEqCache
+
+    f(u, p, t) = u
+    bc(u, p, t) = u
+    prob = SciMLBase.BVProblem(f, bc, [1.0], (0.0, 1.0))
+    sol = SciMLBase.solve(
+        prob, ExternalBVPAlgorithmExtension.ExternalBVPAlgorithm(), :from_solve;
+        adaptive = false
+    )
+
+    @test sol.prob === prob
+    @test sol.init_arg === :from_solve
+    @test !sol.adaptive
+    @test !SciMLBase.isinplace(
+        ExternalBVPAlgorithmExtension.ExternalBVPCache(prob, :test, true)
+    )
+end
+
+@testset "AbstractErrorControl extension interface" begin
+    @test !BoundaryValueDiffEqCore.__use_both_error_control(DefectControl())
+    @test BoundaryValueDiffEqCore.__use_both_error_control(
+        ExternalBVPAlgorithmExtension.ExternalCombinedErrorControl()
+    )
 end
 
 @testset "__extract_lcons_ucons length" begin
@@ -59,4 +96,48 @@ end
     result = BoundaryValueDiffEqCore._process_verbose_param(DiffEqBase.DEFAULT_VERBOSE)
     @test result isa BoundaryValueDiffEqCore.BVPVerbosity
     @test result === BoundaryValueDiffEqCore.DEFAULT_VERBOSE
+end
+
+module SecondOrderExternalAlgorithmExtension
+    using BoundaryValueDiffEqCore, SciMLBase
+
+    struct FirstOrderAlg <: BoundaryValueDiffEqCore.AbstractBoundaryValueDiffEqAlgorithm end
+    struct InitOnlyAlg <: BoundaryValueDiffEqCore.AbstractBoundaryValueDiffEqAlgorithm end
+    struct SolveOnlyAlg <: BoundaryValueDiffEqCore.AbstractBoundaryValueDiffEqAlgorithm end
+    struct ExtCache{P} <: BoundaryValueDiffEqCore.AbstractBoundaryValueDiffEqCache
+        prob::P
+    end
+
+    SciMLBase.__init(prob::SciMLBase.BVProblem, ::FirstOrderAlg; kwargs...) = ExtCache(prob)
+    SciMLBase.__init(prob::SciMLBase.AbstractBVProblem, ::InitOnlyAlg; kwargs...) =
+        ExtCache(prob)
+    SciMLBase.solve!(cache::ExtCache) = (; cache.prob, reached = :ext_init)
+
+    SciMLBase.__solve(
+        prob::SciMLBase.AbstractBVProblem, ::SolveOnlyAlg, args...; kwargs...
+    ) = (; prob, reached = :ext_solve)
+end
+
+const SO_EXT = SecondOrderExternalAlgorithmExtension
+const SO_PROB = SecondOrderBVProblem(
+    (ddu, du, u, p, t) -> (ddu .= 0; nothing), (res, du, u, p, t) -> (res .= 0; nothing),
+    [1.0, -1.0], (0.0, 1.0)
+)
+
+@testset "SecondOrderBVProblem with a first-order-only algorithm" begin
+    err = @test_throws ArgumentError SciMLBase.solve(SO_PROB, SO_EXT.FirstOrderAlg(); dt = 0.2)
+    @test occursin(
+        "SecondOrderBVProblem is only supported by MIRKN solvers (MIRKN4, MIRKN6). " *
+            "Got FirstOrderAlg.", sprint(showerror, err.value)
+    )
+end
+
+@testset "SecondOrderBVProblem with external `$(nameof(typeof(alg)))`" for (alg, reached) in (
+        (SO_EXT.InitOnlyAlg(), :ext_init), (SO_EXT.SolveOnlyAlg(), :ext_solve),
+    )
+    @test SciMLBase.solve(SO_PROB, alg; dt = 0.2) == (; prob = SO_PROB, reached)
+end
+
+@testset "No ambiguities with external `__init`/`__solve` methods" begin
+    @test isempty(Test.detect_ambiguities(BoundaryValueDiffEqCore, SO_EXT))
 end

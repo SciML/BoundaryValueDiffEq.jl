@@ -1,24 +1,40 @@
-function build_almost_block_diagonals(zeta::Vector{T}, ncomp::I, mesh, ::Type{T}) where {
-        T, I,
-    }
-    lside = 0
+function build_almost_block_diagonals(nleft::Integer, ncomp::Integer, mesh, ::Type{T}) where {T}
     ncol = 2 * ncomp
     n = length(mesh) - 1
     # build integs (describing block structure of matrix)
-    rows = Vector{I}(undef, n)
+    rows = fill(ncomp + nleft, n)
     cols = repeat([ncol], n)
     lasts = repeat([ncomp], n)
-    let lside = 0
-        for i in 1:(n - 1)
-            lside = first(findall(x::Float64 -> x > mesh[i], zeta)) - 1
-            rows[i] = ncomp + lside
-        end
-    end
     lasts[end] = ncol
     rows[end] = ncol
-    g = IntermediateAlmostBlockDiagonal([zeros(rows[i], cols[i]) for i in 1:n], lasts)
+    g = IntermediateAlmostBlockDiagonal([zeros(T, rows[i], cols[i]) for i in 1:n], lasts)
     return g
 end
+
+function __ascher_linear_interp_state(us, ts, t)
+    j = searchsortedlast(ts, t)
+    j == 0 && return vec(first(us))
+    (j == length(ts) || t == ts[j]) && return vec(us[j])
+    θ = (t - ts[j]) / (ts[j + 1] - ts[j])
+    left, right = vec(us[j]), vec(us[j + 1])
+    return left .+ θ .* (right .- left)
+end
+
+"""
+    __ascher_guess_evaluator(u0, mesh, p)
+
+Return a function that samples the initial state at mesh nodes and collocation points.
+Ascher uses the time points of a timestamped guess as its mesh. Untimed discrete
+samples are uniformly spaced over the mesh span, and discrete values between
+samples are linearly interpolated. A single state supplies a constant guess.
+"""
+function __ascher_guess_evaluator(u0, mesh, p)
+    us = __initial_guess_on_mesh(u0, (first(mesh),), p).u
+    length(us) == 1 && return _ -> vec(only(us))
+    ts = hasproperty(u0, :t) ? mesh : range(first(mesh), last(mesh); length = length(us))
+    return t -> __ascher_linear_interp_state(us, ts, t)
+end
+__ascher_guess_evaluator(f::Function, mesh, p) = t -> vec(__initial_guess(f, p, t))
 
 # Custom pivot LU factorization and substitution for simple usage and
 # customized array types
@@ -165,28 +181,9 @@ end
 end
 
 @inline function construct_bc_jac(prob::BVProblem)
-    return construct_bc_jac(prob, __get_bcresid_prototype(prob, prob.u0), prob.problem_type)
+    bcresid_prototype, _ = __get_bcresid_prototype(prob, prob.u0)
+    return construct_bc_jac(prob, bcresid_prototype, prob.problem_type)
 end
-@inline function construct_bc_jac(prob::BVProblem, _, pt::StandardBVProblem)
-    if isinplace(prob)
-        bcjac = (df, u, p, t) -> begin
-            _du = similar(u)
-            prob.f.bc(_du, u, p, t)
-            _f = @closure (du, u) -> prob.f.bc(du, u, p, t)
-            ForwardDiff.jacobian!(df, _f, _du, u)
-            return
-        end
-    else
-        bcjac = (df, u, p, t) -> begin
-            _du = prob.f.bc(u, p, t)
-            _f = @closure (du, u) -> (du .= prob.f.bc(u, p, t))
-            ForwardDiff.jacobian!(df, _f, _du, u)
-            return
-        end
-    end
-    return bcjac
-end
-
 @inline function construct_bc_jac(prob::BVProblem, bcresid_prototype, pt::TwoPointBVProblem)
     return if isinplace(prob)
         bcjac = (df, u, p) -> begin

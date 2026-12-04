@@ -2,7 +2,6 @@ using SciMLTesting
 using BoundaryValueDiffEqMIRKN
 using Test
 
-const DOCS_SRC = normpath(joinpath(@__DIR__, "..", "..", "..", "..", "docs", "src"))
 include(joinpath(@__DIR__, "..", "..", "..", "..", "test", "qa", "reexports.jl"))
 
 run_qa(
@@ -16,8 +15,6 @@ run_qa(
         ),
     ),
     reexports_allow = MIRKN_REEXPORTS,
-    api_docs_kwargs = (;
-        docs_src = DOCS_SRC, ignore = MIRKN_REEXPORTS,
-        rendered_ignore = MIRKN_REEXPORTS,
-    ),
 )
+
+test_reexport_surface(BoundaryValueDiffEqMIRKN, MIRKN_REEXPORTS, @__MODULE__)
