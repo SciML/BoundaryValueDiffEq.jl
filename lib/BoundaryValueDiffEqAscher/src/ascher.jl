@@ -191,7 +191,7 @@ function SciMLBase.solve!(cache::AscherCache{iip, T}) where {iip, T}
     u = [reshape(vcat(zᵢ, yᵢ), cache.state_shape) for (zᵢ, yᵢ) in zip(z, y)]
 
     return SciMLBase.build_solution(
-        cache.prob, cache.alg, cache.original_mesh, u;
+        cache.prob, cache.alg, copy(cache.original_mesh), u;
         interp = __ascher_interpolation(cache), retcode = info
     )
 end
@@ -246,6 +246,8 @@ function __perform_ascher_iteration(cache::AscherCache{iip, T}, abstol, adaptive
             copyto!(cache.mesh, mesh)
             resize!(cache.mesh_dt, length(mesh_dt))
             copyto!(cache.mesh_dt, mesh_dt)
+            resize!(cache.original_mesh, length(mesh))
+            copyto!(cache.original_mesh, mesh)
             __expand_cache_for_error!(cache)
             copyto!(cache.z, coarse_z)
             copyto!(cache.y, coarse_y)

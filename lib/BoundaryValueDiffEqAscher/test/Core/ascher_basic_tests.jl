@@ -640,3 +640,39 @@ end
             for t in 0.125:0.25:0.875
     ) < 10eps(Float64)
 end
+
+@testset "Fine nonlinear solve failure on a reused cache" begin
+    using LinearAlgebra: Diagonal
+    f(u, p, t) = [t^2, (u[2] - 1)^3 + (u[2] - 1) - (1 - cospi(16t))]
+    bc(u, p, t) = [u(0.0)[1] - 2]
+    analytic(u0, p, t) = [2 + t^3 / 3, 1.0]
+    kwargs = (; mass_matrix = Diagonal([1.0, 0.0]), bcresid_prototype = zeros(1))
+    # Midpoint collocation on the coarse mesh: the algebraic stage is exactly 1
+    mesh = collect(0.0:0.25:1.0)
+    nodes = cumsum([2.0; [0.25 * (t + 0.125)^2 for t in mesh[1:(end - 1)]]])
+    function collocation(t)
+        i = min(searchsortedlast(mesh, t), length(mesh) - 1)
+        return [nodes[i] + (t - mesh[i]) * (mesh[i] + 0.125)^2, 1.0]
+    end
+
+    funs = (BVPFunction(f, bc; kwargs...), BVPFunction(f, bc; analytic, kwargs...))
+    @testset "analytic = $(SciMLBase.has_analytic(fun))" for fun in funs
+        prob = BVProblem(fun, [2.0, 1.0], (0.0, 1.0); nlls = Val(false))
+        alg = Ascher1(; nlsolve = NewtonRaphson(), max_num_subintervals = 4)
+        cache = init(
+            prob, alg; dt = 0.5, abstol = 1.0,
+            nlsolve_kwargs = (; abstol = 1.0e-12, maxiters = 1)
+        )
+        initial = solve!(cache)
+        @test successful_retcode(initial)
+        @test initial.t == [0.0, 0.5, 1.0]
+
+        failed = solve!(cache)
+        @test initial.t == [0.0, 0.5, 1.0]
+        @test failed.retcode == ReturnCode.MaxIters
+        @test failed.t == mesh
+        @test length(failed.u) == length(failed.t)
+        @test all(failed.u .≈ [[x, 1.0] for x in nodes])
+        @test all(failed(t) ≈ collocation(t) for t in 0.0:0.0625:1.0)
+    end
+end
