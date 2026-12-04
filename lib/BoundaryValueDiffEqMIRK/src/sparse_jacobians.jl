@@ -90,31 +90,125 @@ function __mirk_sparse_block(J)
     return block
 end
 
-# Use a global trace of the whole callback. A local trace can omit dependencies
-# created by zero factors or branches when the prepared Jacobian is reused.
-function __mirk_bc_diffmode(cache::MIRKCache{iip}, loss_bc, resid_bc, y) where {iip}
-    (; bc_coloring, p, alg) = cache
-    (; bc_diffmode) = alg.jac_alg
-    if bc_coloring === nothing || !__needs_diffcache(alg.jac_alg)
-        return bc_diffmode
-    end
+struct MIRKBoundaryTraceTie <: Exception end
 
-    detector = TracerSparsityDetector()
-    pattern = try
-        if iip
-            loss! = @closure (r, u) -> loss_bc(r, u, p)
-            ADTypes.jacobian_sparsity(loss!, resid_bc, y, detector)
-        else
-            loss = @closure u -> loss_bc(u, p)
-            ADTypes.jacobian_sparsity(loss, y, detector)
-        end
+struct MIRKBoundaryTraceValue{T <: Real} <: Real
+    value::T
+    MIRKBoundaryTraceValue(value::T) where {T <: Real} = new{T}(value)
+end
+
+Base.convert(
+    ::Type{MIRKBoundaryTraceValue{T}}, a::Union{AbstractFloat, Integer, Rational}
+) where {T} = MIRKBoundaryTraceValue(convert(T, a))
+Base.convert(::Type{MIRKBoundaryTraceValue{T}}, a::MIRKBoundaryTraceValue) where {T} =
+    MIRKBoundaryTraceValue(convert(T, a.value))
+Base.convert(::Type{T}, a::T) where {T <: MIRKBoundaryTraceValue} = a
+Base.promote_rule(
+    ::Type{MIRKBoundaryTraceValue{T}}, ::Type{S}
+) where {T, S <: Union{AbstractFloat, Integer, Rational}} =
+    MIRKBoundaryTraceValue{promote_type(T, S)}
+Base.zero(::Type{MIRKBoundaryTraceValue{T}}) where {T} = MIRKBoundaryTraceValue(zero(T))
+Base.one(::Type{MIRKBoundaryTraceValue{T}}) where {T} = MIRKBoundaryTraceValue(one(T))
+
+for op in (:+, :-, :*, :/, :^)
+    @eval Base.$op(a::MIRKBoundaryTraceValue, b::MIRKBoundaryTraceValue) =
+        MIRKBoundaryTraceValue(Base.$op(a.value, b.value))
+end
+Base.:-(a::MIRKBoundaryTraceValue) = MIRKBoundaryTraceValue(-a.value)
+
+function __mirk_trace_compare(op, x, y)
+    # A ForwardDiff seed can change the branch when the primal comparison is tied.
+    x == y && throw(MIRKBoundaryTraceTie())
+    return op(x, y)
+end
+
+for op in (:(==), :(!=), :(<), :(<=), :isequal, :isless)
+    @eval Base.$op(a::MIRKBoundaryTraceValue, b::MIRKBoundaryTraceValue) =
+        __mirk_trace_compare(Base.$op, a.value, b.value)
+end
+Base.iszero(a::MIRKBoundaryTraceValue) = __mirk_trace_compare(==, a.value, 0)
+Base.isone(a::MIRKBoundaryTraceValue) = __mirk_trace_compare(==, a.value, 1)
+
+function __mirk_boundary_pattern(args, x, detector)
+    try
+        return ADTypes.jacobian_sparsity(args..., x, detector)
     catch err
         err isa Union{InterruptException, OutOfMemoryError, StackOverflowError} && rethrow()
-        return bc_diffmode
+        return err isa MIRKBoundaryTraceTie ? err : nothing
     end
+end
 
+function __mirk_local_boundary_pattern(args, x, detector)
+    traced_args = length(args) == 2 ? (args[1], MIRKBoundaryTraceValue.(args[2])) : args
+    return __mirk_boundary_pattern(traced_args, MIRKBoundaryTraceValue.(x), detector)
+end
+
+function __mirk_sparse_boundary_mode(backend, coloring, pattern)
     return AutoSparse(
-        bc_diffmode; sparsity_detector = ADTypes.KnownJacobianSparsityDetector(pattern),
-        coloring_algorithm = bc_coloring
+        backend; sparsity_detector = ADTypes.KnownJacobianSparsityDetector(pattern),
+        coloring_algorithm = coloring
     )
+end
+
+function __mirk_boundary_jacobian(cache::MIRKCache{iip}, loss_bc, resid_bc, y) where {iip}
+    (; bc_coloring, p, alg) = cache
+    (; bc_diffmode) = alg.jac_alg
+    args = iip ? (loss_bc, resid_bc) : (loss_bc,)
+    context = Constant(p)
+    if bc_coloring !== nothing && __needs_diffcache(alg.jac_alg)
+        trace_args = if iip
+            loss! = @closure (r, u) -> loss_bc(r, u, p)
+            (loss!, resid_bc)
+        else
+            loss = @closure u -> loss_bc(u, p)
+            (loss,)
+        end
+        pattern = __mirk_boundary_pattern(trace_args, y, TracerSparsityDetector())
+        if pattern !== nothing
+            sparse_mode = __mirk_sparse_boundary_mode(bc_diffmode, bc_coloring, pattern)
+            return __mirk_prepared_boundary_jacobian(args, y, sparse_mode, context)
+        end
+        if bc_diffmode isa AutoForwardDiff
+            detector = TracerLocalSparsityDetector()
+            local_pattern = __mirk_local_boundary_pattern(trace_args, y, detector)
+            if local_pattern !== nothing
+                return __mirk_local_boundary_jacobian(
+                    args, trace_args, y, bc_diffmode, bc_coloring, context, detector, local_pattern
+                )
+            end
+        end
+    end
+    return __mirk_prepared_boundary_jacobian(args, y, bc_diffmode, context)
+end
+
+function __mirk_prepared_boundary_jacobian(args, y, mode, context)
+    prep = DI.prepare_jacobian(args..., mode, y, context; strict = Val(false))
+    jac! = @closure (J, x) -> DI.jacobian!(args..., J, prep, mode, x, context)
+    return DI.jacobian(args..., prep, mode, y, context), jac!
+end
+
+function __mirk_local_boundary_jacobian(args, trace_args, y, backend, coloring, context, detector, pattern)
+    dense_prep = DI.prepare_jacobian(args..., backend, y, context; strict = Val(false))
+    mode, prep, initial = if pattern isa MIRKBoundaryTraceTie
+        nothing, nothing, DI.jacobian(args..., dense_prep, backend, y, context)
+    else
+        sparse_mode = __mirk_sparse_boundary_mode(backend, coloring, pattern)
+        sparse_prep = DI.prepare_jacobian(args..., sparse_mode, y, context; strict = Val(false))
+        sparse_mode, sparse_prep, Matrix(DI.jacobian(args..., sparse_prep, sparse_mode, y, context))
+    end
+    jac! = @closure (J, x) -> begin
+        # Local patterns can lose or gain entries whenever the trial state changes.
+        current = __mirk_local_boundary_pattern(trace_args, x, detector)
+        if current isa Union{Nothing, MIRKBoundaryTraceTie}
+            return DI.jacobian!(args..., J, dense_prep, backend, x, context)
+        end
+        fill!(J, zero(eltype(J)))
+        if prep !== nothing && current == pattern
+            return DI.jacobian!(args..., J, prep, mode, x, context)
+        end
+        current_mode = __mirk_sparse_boundary_mode(backend, coloring, current)
+        current_prep = DI.prepare_jacobian(args..., current_mode, x, context; strict = Val(false))
+        return DI.jacobian!(args..., J, current_prep, current_mode, x, context)
+    end
+    return initial, jac!
 end

@@ -404,6 +404,64 @@ end
     trial[1] = 1.0
     jac = nlprob.f.jac(trial, nlprob.p)
     @test jac[1:2, :] == sparse([1, 2], [1, 2], ones(2), 2, length(trial))
+    trial[1] = -1.0
+    jac = nlprob.f.jac(trial, nlprob.p)
+    @test jac[1:2, :] == sparse([1, 2], [1, 1], ones(2), 2, length(trial))
+end
+
+@testset "Boundary comparisons at a tie use the dense backend" begin
+    rhs(u, p, t) = 0.0
+    function bc(sol, p, t)
+        u = sol(first(t))
+        return [iszero(u[1]) ? zero(u[1]) : u[1], u[2]]
+    end
+    prob = BVProblem(rhs, bc, [1.0, 1.0], (0.0, 1.0))
+    cache = init(prob, MIRK.MIRK4(); dt = 0.5, adaptive = false)
+    trial = copy(cache.y₀_flat)
+    nlprob = MIRK.__construct_problem(cache, trial, copy(cache.y₀))
+    trial[1] = 0
+    jac = nlprob.f.jac(trial, nlprob.p)
+    @test jac[1:2, :] == sparse([1, 2], [1, 2], ones(2), 2, length(trial))
+end
+
+@testset "Interior derivative boundary Jacobian matches the full residual" begin
+    rhs(u, p, t) = 2 .* u
+    rhs!(du, u, p, t) = (du .= 2 .* u)
+    bc(sol, p, t) = [sol(0.375, Val{1})[1] - 2]
+    bc!(res, sol, p, t) = copyto!(res, bc(sol, p, t))
+    for jac_alg in (BVPJacobianAlgorithm(), BVPJacobianAlgorithm(AutoFiniteDiff()))
+        for (iip, f, boundary) in ((true, rhs!, bc!), (false, rhs, bc))
+            @testset "$(jac_alg.bc_diffmode), in-place = $iip" begin
+                prob = BVProblem(f, boundary, [1.0], (0.0, 1.0))
+                cache = init(prob, MIRK.MIRK4(; jac_alg); dt = 0.25, adaptive = false)
+                trial = copy(cache.y₀_flat)
+                nlprob = MIRK.__construct_problem(cache, trial, copy(cache.y₀))
+                loss = if iip
+                    u -> begin
+                        residual = similar(u)
+                        nlprob.f(residual, u, nlprob.p)
+                        return residual
+                    end
+                else
+                    u -> nlprob.f(u, nlprob.p)
+                end
+                jac = copy(nlprob.f.jac_prototype)
+                if iip
+                    nlprob.f.jac(jac, trial, nlprob.p)
+                else
+                    jac = nlprob.f.jac(trial, nlprob.p)
+                end
+                h = 1.0e-5
+                expected = map(eachindex(trial)) do j
+                    perturb = zeros(length(trial))
+                    perturb[j] = h
+                    return (first(loss(trial + perturb)) - first(loss(trial - perturb))) / (2h)
+                end
+                @test sum(expected) ≈ 2
+                @test jac[1, :] ≈ expected rtol = 1.0e-6
+            end
+        end
+    end
 end
 
 @testset "Sparse stacked Jacobians reserve the full boundary block" begin
@@ -464,6 +522,39 @@ end
             sol = solve(prob, MIRK.MIRK4(); dt, adaptive = false)
             @test successful_retcode(sol)
             @test all(u -> u ≈ ones(n), sol.u)
+        end
+    end
+end
+
+@testset "Trial-dependent diagonal boundary coloring" begin
+    calls = Ref(0)
+    rhs(u, p, t) = 0.0
+    rhs!(du, u, p, t) = fill!(du, 0.0)
+    function bc(sol, p, t)
+        calls[] += 1
+        u = sol(first(t))
+        return u[1] > 0 ? u .- 1 : 2 .* u .- 1
+    end
+    bc!(res, sol, p, t) = copyto!(res, bc(sol, p, t))
+    n = 32
+    for (iip, f, boundary) in ((true, rhs!, bc!), (false, rhs, bc))
+        @testset "in-place = $iip" begin
+            prob = BVProblem(f, boundary, ones(n), (0.0, 1.0))
+            cache = init(prob, MIRK.MIRK4(); dt = 1 / 32, adaptive = false)
+            trial = copy(cache.y₀_flat)
+            nlprob = MIRK.__construct_problem(cache, trial, copy(cache.y₀))
+            jac = copy(nlprob.f.jac_prototype)
+            for (x, scale) in ((1.0, 1.0), (-1.0, 2.0))
+                trial[1] = x
+                calls[] = 0
+                if iip
+                    nlprob.f.jac(jac, trial, nlprob.p)
+                else
+                    jac = nlprob.f.jac(trial, nlprob.p)
+                end
+                @test calls[] <= 2
+                @test jac[1:n, :] == sparse(1:n, 1:n, fill(scale, n), n, length(trial))
+            end
         end
     end
 end

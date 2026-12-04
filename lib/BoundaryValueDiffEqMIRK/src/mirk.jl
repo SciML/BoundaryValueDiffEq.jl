@@ -642,20 +642,9 @@ function __construct_problem(
     N = length(cache.mesh)
 
     resid_bc = bcresid_prototype
-    bc_diffmode = __mirk_bc_diffmode(cache, loss_bc, resid_bc, y)
     L = length(resid_bc)
     L_f_prototype = length(f_prototype)
     resid_collocation = safe_similar(y, L_f_prototype * (N - 1))
-
-    cache_bc = if iip
-        DI.prepare_jacobian(
-            loss_bc, resid_bc, bc_diffmode, y, Constant(cache.p); strict = Val(false)
-        )
-    else
-        DI.prepare_jacobian(
-            loss_bc, bc_diffmode, y, Constant(cache.p); strict = Val(false)
-        )
-    end
 
     sparse_jacobian_prototype = __generate_control_jacobian_prototype(
         cache, cache.problem_type, y, cache.M, N, L_f_prototype
@@ -676,11 +665,7 @@ function __construct_problem(
         )
     end
 
-    J_bc = if iip
-        DI.jacobian(loss_bc, resid_bc, cache_bc, bc_diffmode, y, Constant(cache.p))
-    else
-        DI.jacobian(loss_bc, cache_bc, bc_diffmode, y, Constant(cache.p))
-    end
+    J_bc, jac_bc! = __mirk_boundary_jacobian(cache, loss_bc, resid_bc, y)
     J_c = if iip
         DI.jacobian(
             loss_collocation, resid_collocation, cache_collocation,
@@ -699,16 +684,16 @@ function __construct_problem(
             u,
             p,
         ) -> __mirk_mpoint_jacobian!(
-            J, J_c, u, bc_diffmode, nonbc_diffmode, cache_bc, cache_collocation,
-            loss_bc, loss_collocation, resid_bc, resid_collocation, L, cache.p
+            J, J_c, u, jac_bc!, nonbc_diffmode, cache_collocation,
+            loss_collocation, resid_collocation, L, cache.p
         )
     else
         @closure (
             u,
             p,
         ) -> __mirk_mpoint_jacobian(
-            jac_prototype, J_c, u, bc_diffmode, nonbc_diffmode, cache_bc,
-            cache_collocation, loss_bc, loss_collocation, L, cache.p
+            jac_prototype, J_c, u, jac_bc!, nonbc_diffmode,
+            cache_collocation, loss_collocation, L, cache.p
         )
     end
 
@@ -734,20 +719,9 @@ function __construct_problem(
     N = length(cache.mesh)
 
     resid_bc = bcresid_prototype
-    bc_diffmode = __mirk_bc_diffmode(cache, loss_bc, resid_bc, y)
     L = length(resid_bc)
     resid_collocation = safe_similar(y, cache.M * (N - 1))
     resid_prototype = vcat(resid_bc, resid_collocation)
-
-    cache_bc = if iip
-        DI.prepare_jacobian(
-            loss_bc, resid_bc, bc_diffmode, y, Constant(cache.p); strict = Val(false)
-        )
-    else
-        DI.prepare_jacobian(
-            loss_bc, bc_diffmode, y, Constant(cache.p); strict = Val(false)
-        )
-    end
 
     nonbc_diffmode = if jac_alg.nonbc_diffmode isa AutoSparse
         if L < cache.M
@@ -786,11 +760,7 @@ function __construct_problem(
         )
     end
 
-    J_bc = if iip
-        DI.jacobian(loss_bc, resid_bc, cache_bc, bc_diffmode, y, Constant(cache.p))
-    else
-        DI.jacobian(loss_bc, cache_bc, bc_diffmode, y, Constant(cache.p))
-    end
+    J_bc, jac_bc! = __mirk_boundary_jacobian(cache, loss_bc, resid_bc, y)
     J_c = if iip
         DI.jacobian(
             loss_collocation, resid_collocation, cache_collocation,
@@ -816,16 +786,16 @@ function __construct_problem(
             u,
             p,
         ) -> __mirk_mpoint_jacobian!(
-            J, J_c, u, bc_diffmode, nonbc_diffmode, cache_bc, cache_collocation,
-            loss_bc, loss_collocation, resid_bc, resid_collocation, L, cache.p
+            J, J_c, u, jac_bc!, nonbc_diffmode, cache_collocation,
+            loss_collocation, resid_collocation, L, cache.p
         )
     else
         @closure (
             u,
             p,
         ) -> __mirk_mpoint_jacobian(
-            jac_prototype, J_c, u, bc_diffmode, nonbc_diffmode, cache_bc,
-            cache_collocation, loss_bc, loss_collocation, L, cache.p
+            jac_prototype, J_c, u, jac_bc!, nonbc_diffmode,
+            cache_collocation, loss_collocation, L, cache.p
         )
     end
 
@@ -841,12 +811,10 @@ function __construct_problem(
 end
 
 function __mirk_mpoint_jacobian!(
-        J, _, x, bc_diffmode, nonbc_diffmode, bc_diffcache, nonbc_diffcache, loss_bc::BC,
-        loss_collocation::C, resid_bc, resid_collocation, L::Int, p
+        J, _, x, jac_bc!::BC, nonbc_diffmode, nonbc_diffcache,
+        loss_collocation::C, resid_collocation, L::Int, p
     ) where {BC, C}
-    DI.jacobian!(
-        loss_bc, resid_bc, @view(J[1:L, :]), bc_diffcache, bc_diffmode, x, Constant(p)
-    )
+    jac_bc!(@view(J[1:L, :]), x)
     DI.jacobian!(
         loss_collocation, resid_collocation, @view(J[(L + 1):end, :]),
         nonbc_diffcache, nonbc_diffmode, x, Constant(p)
@@ -855,26 +823,25 @@ function __mirk_mpoint_jacobian!(
 end
 
 function __mirk_mpoint_jacobian!(
-        J::AlmostBandedMatrix, J_c, x, bc_diffmode, nonbc_diffmode,
-        bc_diffcache, nonbc_diffcache, loss_bc::BC, loss_collocation::C,
-        resid_bc, resid_collocation, L::Int, p
+        J::AlmostBandedMatrix, J_c, x, jac_bc!::BC, nonbc_diffmode,
+        nonbc_diffcache, loss_collocation::C, resid_collocation, L::Int, p
     ) where {BC, C}
     J_bc = fillpart(J)
     DI.jacobian!(
         loss_collocation, resid_collocation, J_c,
         nonbc_diffcache, nonbc_diffmode, x, Constant(p)
     )
-    DI.jacobian!(loss_bc, resid_bc, J_bc, bc_diffcache, bc_diffmode, x, Constant(p))
+    jac_bc!(J_bc, x)
     exclusive_bandpart(J) .= J_c
     finish_part_setindex!(J)
     return nothing
 end
 
 function __mirk_mpoint_jacobian(
-        J, _, x, bc_diffmode, nonbc_diffmode, bc_diffcache, nonbc_diffcache,
-        loss_bc::BC, loss_collocation::C, L::Int, p
+        J, _, x, jac_bc!::BC, nonbc_diffmode, nonbc_diffcache,
+        loss_collocation::C, L::Int, p
     ) where {BC, C}
-    DI.jacobian!(loss_bc, @view(J[1:L, :]), bc_diffcache, bc_diffmode, x, Constant(p))
+    jac_bc!(@view(J[1:L, :]), x)
     DI.jacobian!(
         loss_collocation, @view(J[(L + 1):end, :]),
         nonbc_diffcache, nonbc_diffmode, x, Constant(p)
@@ -883,11 +850,11 @@ function __mirk_mpoint_jacobian(
 end
 
 function __mirk_mpoint_jacobian(
-        J::AlmostBandedMatrix, J_c, x, bc_diffmode, nonbc_diffmode, bc_diffcache,
-        nonbc_diffcache, loss_bc::BC, loss_collocation::C, L::Int, p
+        J::AlmostBandedMatrix, J_c, x, jac_bc!::BC, nonbc_diffmode,
+        nonbc_diffcache, loss_collocation::C, L::Int, p
     ) where {BC, C}
     J_bc = fillpart(J)
-    DI.jacobian!(loss_bc, J_bc, bc_diffcache, bc_diffmode, x, Constant(p))
+    jac_bc!(J_bc, x)
     DI.jacobian!(loss_collocation, J_c, nonbc_diffcache, nonbc_diffmode, x, Constant(p))
     exclusive_bandpart(J) .= J_c
     finish_part_setindex!(J)

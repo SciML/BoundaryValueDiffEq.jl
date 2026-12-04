@@ -22,12 +22,32 @@ end
     return nothing
 end
 
+@views function __mirk_discrete_stages!(K, tmp, f, TU, left, right, p, t, h, singular_term, inplace)
+    (; c, v, x) = TU
+    for r in axes(K, 2)
+        for j in axes(K, 1)
+            stage_sum = zero(eltype(tmp))
+            for s in 1:(r - 1)
+                stage_sum += K[j, s] * x[r, s]
+            end
+            tmp[j] = (1 - v[r]) * left[j] + v[r] * right[j] + h * stage_sum
+        end
+        for j in (size(K, 1) + 1):length(tmp)
+            tmp[j] = (1 - v[r]) * left[j] + v[r] * right[j]
+        end
+        time = __mirk_stage_time(t, c[r], h)
+        __mirk_stage_rhs!(f, K[:, r], tmp, p, time, inplace)
+        __add_singular_term!(K[:, r], singular_term, tmp, time)
+    end
+    return nothing
+end
+
 @views function __mirk_collocation_interval!(
         i, residual, collocation_cache, k_discrete, f!, TU::MIRKTableau, y, u, p,
         mass_matrix, algebraic_indices, mesh, mesh_dt, stage::Int, _, singular_term,
         trait, ::Val{false}
     )
-    (; c, v, x, b) = TU
+    (; b) = TU
     tmp = _collocation_tmp(collocation_cache[i], u, trait)
     K = _collocation_tmp(k_discrete[i], u, trait)
     residᵢ = residual[i]
@@ -35,18 +55,7 @@ end
     yᵢ = _collocation_tmp(y[i], u, trait)
     yᵢ₊₁ = _collocation_tmp(y[i + 1], u, trait)
 
-    for r in 1:stage
-        for j in eachindex(tmp)
-            stage_sum = zero(eltype(tmp))
-            for s in 1:(r - 1)
-                stage_sum += K[j, s] * x[r, s]
-            end
-            tmp[j] = (1 - v[r]) * yᵢ[j] + v[r] * yᵢ₊₁[j] + h * stage_sum
-        end
-        t = __mirk_stage_time(mesh[i], c[r], h)
-        __mirk_stage_rhs!(f!, K[:, r], tmp, p, t, Val(true))
-        __add_singular_term!(K[:, r], singular_term, tmp, t)
-    end
+    __mirk_discrete_stages!(K, tmp, f!, TU, yᵢ, yᵢ₊₁, p, mesh[i], h, singular_term, Val(true))
 
     # For a DAE the algebraic rows of residᵢ hold the constraint f(yᵢ₊₁); the remaining
     # rows are filled with the mass-weighted continuity residual M(yᵢ₊₁ - yᵢ) - h Σ bᵣ Kᵣ.
@@ -69,34 +78,17 @@ end
         mass_matrix, algebraic_indices, mesh, mesh_dt, stage::Int, f_prototype, _,
         trait, ::Val{true}
     )
-    (; c, v, x, b) = TU
+    (; b) = TU
     L_f_prototype = length(f_prototype)
     tmp = _collocation_tmp(collocation_cache[i], u, trait)
-    tmpy = tmp[1:L_f_prototype]
-    tmpu = tmp[(L_f_prototype + 1):end]
     K = _collocation_tmp(k_discrete[i], u, trait)
     residᵢ = residual[i]
     h = mesh_dt[i]
     yᵢ = _collocation_tmp(y[i], u, trait)
     yᵢ₊₁ = _collocation_tmp(y[i + 1], u, trait)
     yᵢ_state = yᵢ[1:L_f_prototype]
-    yᵢ_control = yᵢ[(L_f_prototype + 1):end]
     yᵢ₊₁_state = yᵢ₊₁[1:L_f_prototype]
-    yᵢ₊₁_control = yᵢ₊₁[(L_f_prototype + 1):end]
-
-    for r in 1:stage
-        for j in eachindex(tmpy)
-            stage_sum = zero(eltype(tmpy))
-            for s in 1:(r - 1)
-                stage_sum += K[j, s] * x[r, s]
-            end
-            tmpy[j] = (1 - v[r]) * yᵢ_state[j] + v[r] * yᵢ₊₁_state[j] + h * stage_sum
-        end
-        for j in eachindex(tmpu)
-            tmpu[j] = (1 - v[r]) * yᵢ_control[j] + v[r] * yᵢ₊₁_control[j]
-        end
-        __mirk_stage_rhs!(f!, K[:, r], tmp, p, __mirk_stage_time(mesh[i], c[r], h), Val(true))
-    end
+    __mirk_discrete_stages!(K, tmp, f!, TU, yᵢ, yᵢ₊₁, p, mesh[i], h, nothing, Val(true))
 
     __apply_algebraic_constraint!(
         residᵢ, algebraic_indices, f!, yᵢ₊₁, p, mesh[i + 1], Val(true)
@@ -154,7 +146,7 @@ end
         i, residuals, collocation_cache, k_discrete, f, TU::MIRKTableau, y, u, p,
         mass_matrix, algebraic_indices, mesh, mesh_dt, stage::Int, singular_term, trait
     )
-    (; c, v, x, b) = TU
+    (; b) = TU
     tmp = _collocation_tmp(collocation_cache[i], u, trait)
     K = _collocation_tmp(k_discrete[i], u, trait)
     residᵢ = residuals[i]
@@ -162,18 +154,7 @@ end
     yᵢ = _collocation_tmp(y[i], u, trait)
     yᵢ₊₁ = _collocation_tmp(y[i + 1], u, trait)
 
-    for r in 1:stage
-        for j in eachindex(tmp)
-            stage_sum = zero(eltype(tmp))
-            for s in 1:(r - 1)
-                stage_sum += K[j, s] * x[r, s]
-            end
-            tmp[j] = (1 - v[r]) * yᵢ[j] + v[r] * yᵢ₊₁[j] + h * stage_sum
-        end
-        t = __mirk_stage_time(mesh[i], c[r], h)
-        __mirk_stage_rhs!(f, K[:, r], tmp, p, t, Val(false))
-        __add_singular_term!(K[:, r], singular_term, tmp, t)
-    end
+    __mirk_discrete_stages!(K, tmp, f, TU, yᵢ, yᵢ₊₁, p, mesh[i], h, singular_term, Val(false))
 
     __apply_algebraic_constraint!(
         residᵢ, algebraic_indices, f, yᵢ₊₁, p, mesh[i + 1], Val(false)

@@ -208,7 +208,9 @@ end
 @inline function __check_mirk_boundary_trace(s::EvalSol{<:MIRKCache})
     if s.cache.bc_coloring !== nothing
         u = first(s.u)
-        if eltype(u) === jacobian_eltype(u, TracerSparsityDetector())
+        traced = MIRKBoundaryTraceValue{eltype(s.cache.y₀_flat)}[]
+        if eltype(u) === jacobian_eltype(u, TracerSparsityDetector()) ||
+                eltype(u) === jacobian_eltype(traced, TracerLocalSparsityDetector())
             throw(ArgumentError("automatic MIRK boundary sparsity requires direct mesh values"))
         end
     end
@@ -301,13 +303,17 @@ function (s::EvalSol{<:MIRKCache})(tval::Number, ::Type{Val{1}})
         stage_time = __mirk_stage_time(time, zero(eltype(cache.TU.c)), cache.mesh_dt[i])
         return __endpoint_derivative(cache, vec(u), oftype(stage_time, time), i)
     end
-    return __interp_derivative(s, tval)
+    __check_mirk_boundary_trace(s)
+    i = interval(t, tval)
+    trial = vcat(vec(s.u[i]), vec(s.u[i + 1]))
+    slope = @closure u -> __trial_interp_derivative(cache, u, tval, i)
+    return __differentiate_boundary_rhs(slope, trial, cache.alg.jac_alg)
 end
 
 # Use the collocation backend for RHS sensitivities within a boundary callback.
 function __endpoint_derivative(cache::MIRKCache{iip}, u, time, i) where {iip}
     (; f, p, alg, collocation_cache, k_discrete) = cache
-    (; bc_diffmode, nonbc_diffmode) = alg.jac_alg
+    (; bc_diffmode) = alg.jac_alg
     trait = __cache_trait(alg.jac_alg)
     input_cache, stage_cache = collocation_cache[i], k_discrete[i]
     inplace = Val(iip)
@@ -320,8 +326,6 @@ function __endpoint_derivative(cache::MIRKCache{iip}, u, time, i) where {iip}
         __mirk_stage_rhs!(f, view(k, :, 1), state, p, time, inplace)
         return vec(k)
     end
-    rhs_backend = get_dense_ad(nonbc_diffmode)
-    bc_backend = get_dense_ad(bc_diffmode)
     if bc_diffmode isa AutoSparse
         detector = ADTypes.sparsity_detector(bc_diffmode)
         if detector isa TracerSparsityDetector && eltype(u) === jacobian_eltype(u, detector)
@@ -329,11 +333,55 @@ function __endpoint_derivative(cache::MIRKCache{iip}, u, time, i) where {iip}
         end
     end
 
+    return __differentiate_boundary_rhs(rhs, u, alg.jac_alg)
+end
+
+function __differentiate_boundary_rhs(rhs, u, jac_alg)
+    rhs_backend = get_dense_ad(jac_alg.nonbc_diffmode)
+    bc_backend = get_dense_ad(jac_alg.bc_diffmode)
     finite_diff = rhs_backend isa Union{AutoFiniteDiff, ADTypes.AutoFiniteDifferences}
     if rhs_backend === nothing || (rhs_backend === bc_backend && !finite_diff)
         return rhs(u)
     end
     return DI.DifferentiateWith(rhs, rhs_backend)(u)
+end
+
+@views function __trial_interp_derivative(cache::MIRKCache{iip}, trial, tval, i) where {iip}
+    (; alg, TU, ITU, f, p, M, stage, mesh, mesh_dt, singular_term) = cache
+    (; x_star, s_star, c_star, v_star) = ITU
+    left, right = trial[1:M], trial[(M + 1):end]
+    h = mesh_dt[i]
+    n = __state_variable_count(cache, M)
+    extra = s_star - stage
+    trait = __cache_trait(alg.jac_alg)
+    input = _collocation_tmp(cache.collocation_cache[i], cache.y₀_flat, trait)
+    tmp = similar(input, eltype(trial))
+    K = similar(tmp, n, stage)
+    KI = similar(tmp, n, extra)
+    __mirk_discrete_stages!(K, tmp, f, TU, left, right, p, mesh[i], h, singular_term, Val(iip))
+    for r in 1:extra
+        for j in 1:n
+            stage_sum = zero(eltype(tmp))
+            for s in 1:stage
+                stage_sum += K[j, s] * x_star[(s - 1) * extra + r]
+            end
+            for s in 1:(r - 1)
+                stage_sum += KI[j, s] * x_star[(stage + s - 1) * extra + r]
+            end
+            tmp[j] = (1 - v_star[r]) * left[j] + v_star[r] * right[j] + h * stage_sum
+        end
+        for j in (n + 1):M
+            tmp[j] = (1 - v_star[r]) * left[j] + v_star[r] * right[j]
+        end
+        __mirk_stage_rhs!(f, KI[:, r], tmp, p, __mirk_stage_time(mesh[i], c_star[r], h), Val(iip))
+    end
+
+    _, w′ = interp_weights((tval - mesh[i]) / h, alg)
+    slope = similar(input, promote_type(eltype(trial), eltype(w′)))
+    __maybe_matmul!(slope[1:n], K, w′[1:stage])
+    __maybe_matmul!(slope[1:n], KI, w′[(stage + 1):s_star], true, true)
+    slope[(n + 1):M] .= (right[(n + 1):M] .- left[(n + 1):M]) ./ h
+    return slope
 end
 
 function __trace_endpoint_rhs(rhs::F, u) where {F}

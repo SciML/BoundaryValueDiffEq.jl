@@ -19,13 +19,17 @@ In BoundaryValueDiffEq.jl, we require AD to obtain the Jacobian of the loss func
 
 ## Boundary sparsity in MIRK
 
-For a general `BVProblem`, MIRK tries a global structural trace of the whole
-boundary callback and colors the resulting pattern. This also applies when
-`bc_diffmode` requests local tracing. The automatic trace supports direct mesh
-values and falls back to the selected dense backend when the callback needs
-primal values for control flow, queries derivatives, or uses cached stage
-interpolation. The trace assumes the callback's numerical operations are generic
-over the AD scalar type. The collocation Jacobian has its own structural pattern.
+For a general `BVProblem` with a differentiation cache, MIRK tries a global
+structural trace of the boundary callback when `bc_diffmode` requests local
+sparsity detection. If the global trace needs primal values, `AutoForwardDiff`
+can use coloring from a local trace at each Jacobian evaluation. A fresh trace
+accounts for dependencies that change between trial states. The automatic trace
+supports direct mesh values and uses the selected dense backend when tracing
+fails, such as for callbacks that query derivatives or interpolate between nodes.
+The dense backend also handles comparison ties where ForwardDiff seeds can affect
+the selected branch. An explicitly dense boundary mode uses its backend directly. The
+automatic trace assumes the callback's numerical operations are generic over
+the AD scalar type. The collocation Jacobian has its own structural pattern.
 
 For large boundary systems, supply a known structural pattern with
 `ADTypes.KnownJacobianSparsityDetector`. Include every entry that can become nonzero
