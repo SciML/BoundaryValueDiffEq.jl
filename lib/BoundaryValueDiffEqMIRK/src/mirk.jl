@@ -270,7 +270,7 @@ function SciMLBase.__init(
         y₀, y₀_flat, residual, fᵢ_cache, fᵢ₂_cache, collocation_cache, errors,
         new_stages, resid₁_size, prob.singular_term, nlsolve_kwargs, optimize_kwargs,
         (; abstol, dt, adaptive, controller, tune_parameters, kwargs...), verbose_spec,
-        LazyBufferCache(), adaptive ? __make_restart_seed(prob, mesh, y₀.u; tune_parameters) : nothing
+        LazyBufferCache(), __make_restart_seed(prob, mesh, y₀.u; tune_parameters, adaptive)
     )
 end
 

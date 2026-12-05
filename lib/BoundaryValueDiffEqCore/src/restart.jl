@@ -5,12 +5,14 @@ struct RestartSeed{Mesh, Values}
 end
 
 """
-    __make_restart_seed(prob, mesh, values; tune_parameters = false)
+    __make_restart_seed(prob, mesh, values; tune_parameters = false, adaptive = true)
 
 Save the user guess for adaptive retries. Callable guesses can be sampled at new
 points, while discrete guesses retain their original mesh and sampled states.
+For `adaptive = false`, return an empty seed.
 """
-function __make_restart_seed(prob, mesh, values; tune_parameters = false)
+function __make_restart_seed(prob, mesh, values; tune_parameters = false, adaptive = true)
+    adaptive || return RestartSeed(similar(mesh, 0), similar(values, 0), nothing)
     u0, p = prob.u0, prob.p
     sample = if u0 isa Function
         t -> copy(vec(__initial_guess(u0, p, t; tune_parameters)))

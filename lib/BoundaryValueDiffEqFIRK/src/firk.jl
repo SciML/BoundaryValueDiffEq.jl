@@ -300,7 +300,7 @@ function init_nested(
         alg, TU, ITU, f_prototype, bcresid_prototype, mesh, mesh_dt, k_discrete,
         y, y₀, residual, fᵢ_cache, fᵢ₂_cache, collocation_cache, defect, nestprob, resid₁_size, prob.singular_term,
         nlsolve_kwargs, optimize_kwargs, (; abstol, dt, adaptive, controller, kwargs...), verbose_spec,
-        adaptive ? __make_restart_seed(prob, mesh, y₀.u; tune_parameters) : nothing
+        __make_restart_seed(prob, mesh, y₀.u; tune_parameters, adaptive)
     )
 end
 
@@ -470,7 +470,7 @@ function init_expanded(
         alg, TU, ITU, f_prototype, bcresid_prototype, mesh, mesh_dt, k_discrete,
         y, y₀, residual, fᵢ_cache, fᵢ₂_cache, collocation_cache, defect, resid₁_size, prob.singular_term, nlsolve_kwargs,
         optimize_kwargs, (; abstol, dt, adaptive, controller, kwargs...), verbose_spec,
-        adaptive ? __make_restart_seed(prob, mesh, _y₀.u; tune_parameters) : nothing
+        __make_restart_seed(prob, mesh, _y₀.u; tune_parameters, adaptive)
     )
 end
 
