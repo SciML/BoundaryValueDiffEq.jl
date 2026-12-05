@@ -41,6 +41,23 @@ using Test
     end
 end
 
+@testset "MIRK retries the user guess on the refined mesh" begin
+    rhs!(du, u, p, t) = (du[1] = 0; nothing)
+    function bc!(res, u, p, mesh)
+        value = first(u)[1]
+        shift = value - 2
+        res[1] = length(mesh) == 3 ? value^3 - 2 :
+            (value - 3) * (1 - 11.5 * shift^2 - 15.5 * shift^3)
+        return nothing
+    end
+    prob = BVProblem(BVPFunction(rhs!, bc!; bcresid_prototype = zeros(1)), [2.0], (0.0, 1.0))
+    alg = MIRK4(; nlsolve = NewtonRaphson(), max_num_subintervals = 4)
+    sol = solve(prob, alg; dt = 0.5, nlsolve_kwargs = (; abstol = 1.0e-8, maxiters = 1))
+    @test successful_retcode(sol)
+    @test length(sol.t) == 5
+    @test all(u -> u ≈ [3.0], sol.u)
+end
+
 @testset "Unusable refined guesses preserve the coarse solution" begin
     function rhs!(du, u, p, t)
         du[1] = 1
