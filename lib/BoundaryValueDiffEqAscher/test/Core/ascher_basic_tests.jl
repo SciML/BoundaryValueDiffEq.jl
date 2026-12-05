@@ -457,6 +457,25 @@ end
     end
 end
 
+@testset "Redistributed mesh resamples the accepted fine profile" begin
+    f!(du, u, p, t) = (du[1] = -p * u[1]; nothing)
+    bc!(res, u, p, t) = (res[1] = u(0.037)[1] - exp(-p * 0.037); nothing)
+    prob = BVProblem(f!, bc!, [1.0], (0.0, 1.0), 20.0)
+    alg = Ascher3()
+    abstol = 1.0e-6
+    fine = solve(prob, alg; dt = 0.05, adaptive = false, abstol)
+    cache = init(prob, alg; dt = 0.1, adaptive = true, abstol)
+    _, _, info, _ = BoundaryValueDiffEqAscher.__perform_ascher_iteration(cache, abstol, true)
+    @test successful_retcode(info)
+    @test cache.mesh != fine.t
+    @test cache.z ≈ [fine(t) for t in cache.mesh]
+    for i in eachindex(cache.mesh_dt), j in 1:cache.k
+        h = cache.mesh_dt[i] * cache.TU.rho[j]
+        stage_derivative = sum(cache.TU.acol[l, j] * only(cache.dmz[i][l]) for l in 1:cache.k)
+        @test only(cache.z[i]) + h * stage_derivative ≈ only(fine(cache.mesh[i] + h))
+    end
+end
+
 @testset "Ascher algebraic stage guesses" begin
     bc!(res, u, p, t) = (res[1] = u(0.0)[1]; nothing)
     function singular!(du, u, p, t)
@@ -609,5 +628,60 @@ end
             @test size(sol.u[i]) == (2, 2) && sol.u[i] ≈ exact(t)
             @test size(sol(t)) == (2, 2) && sol(t) ≈ exact(t)
         end
+    end
+end
+@testset "Adaptive nonlinear retries" begin
+    kwargs = (; dt = 0.5, abstol = 1.0e-8, nlsolve_kwargs = (; abstol = 1.0e-8, maxiters = 1))
+
+    @testset "Prolongate the lowest-residual iterate" begin
+        f!(du, u, p, t) = (du[1] = zero(u[1]); nothing)
+        bc!(res, u, p, t) = (res[1] = u(0.0)[1]^3 - 8; nothing)
+        prob = BVProblem(f!, bc!, [1.9], (0.0, 1.0))
+        alg = Ascher1(; nlsolve = NewtonRaphson(), max_num_subintervals = 8)
+        @test solve(prob, alg; kwargs..., adaptive = false).retcode == ReturnCode.MaxIters
+        sol = solve(prob, alg; kwargs...)
+        @test successful_retcode(sol)
+        @test length(sol.t) == 9
+        @test all(u -> u[1] ≈ 2, sol.u)
+    end
+
+    @testset "Use the user guess when it has a lower residual on the new mesh" begin
+        using RecursiveArrayTools: DiffEqArray
+        function f!(du, u, p, t)
+            du[1] = one(u[1])
+            du[2] = u[2]^3 + u[2] - 2cospi(4t)^2 * cospi(8t)^2
+            return nothing
+        end
+        bc!(res, u, p, t) = (res[1] = u(0.0)[1] - 1; nothing)
+        fun = BVPFunction(f!, bc!; mass_matrix = [1.0 0.0; 0.0 0.0], bcresid_prototype = zeros(1))
+        alg = Ascher1(; nlsolve = NewtonRaphson(), max_num_subintervals = 4)
+        guess(p, t) = [1 + t, 0.0]
+        mesh = [0.0, 0.5, 1.0]
+        for u0 in (guess, DiffEqArray([guess(nothing, t) for t in mesh], mesh))
+            prob = BVProblem(fun, u0, (0.0, 1.0))
+            @test solve(prob, alg; kwargs..., adaptive = false).retcode == ReturnCode.MaxIters
+            sol = solve(prob, alg; kwargs...)
+            @test successful_retcode(sol)
+            @test length(sol.t) == 5
+            @test all(u ≈ [1 + t, 0.0] for (t, u) in zip(sol.t, sol.u))
+        end
+    end
+
+    @testset "Failed error-estimation solve retains the coarse solution" begin
+        function f!(du, u, p, t)
+            du[1] = zero(u[1])
+            du[2] = (u[2] - 1)^3 + (u[2] - 1) - (cospi(4t) + 1)
+            return nothing
+        end
+        bc!(res, u, p, t) = (res[1] = u(0.0)[1]; nothing)
+        fun = BVPFunction(f!, bc!; mass_matrix = [1.0 0.0; 0.0 0.0], bcresid_prototype = zeros(1))
+        prob = BVProblem(fun, [0.0, 1.0], (0.0, 1.0))
+        alg = Ascher1(; max_num_subintervals = 4)
+        coarse = solve(prob, alg; kwargs..., adaptive = false)
+        failed = solve(prob, alg; kwargs...)
+        @test successful_retcode(coarse)
+        @test failed.retcode == ReturnCode.MaxIters
+        @test failed.t == coarse.t
+        @test all(failed(t) ≈ coarse(t) for t in 0.0:0.125:1.0)
     end
 end

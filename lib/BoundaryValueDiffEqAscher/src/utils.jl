@@ -31,7 +31,7 @@ samples are linearly interpolated. A single state supplies a constant guess.
 function __ascher_guess_evaluator(u0, mesh, p)
     us = __initial_guess_on_mesh(u0, (first(mesh),), p).u
     length(us) == 1 && return _ -> vec(only(us))
-    ts = hasproperty(u0, :t) ? mesh : range(first(mesh), last(mesh); length = length(us))
+    ts = hasproperty(u0, :t) ? u0.t : range(first(mesh), last(mesh); length = length(us))
     return t -> __ascher_linear_interp_state(us, ts, t)
 end
 __ascher_guess_evaluator(f::Function, mesh, p) = t -> vec(__initial_guess(f, p, t))
