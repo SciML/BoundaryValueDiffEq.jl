@@ -36,6 +36,7 @@
     optimize_kwargs
     kwargs
     verbose
+    restart_guess
 end
 
 Base.eltype(::FIRKCacheNested{iip, T}) where {iip, T} = T
@@ -77,6 +78,7 @@ Base.eltype(::FIRKCacheNested{iip, T}) where {iip, T} = T
     optimize_kwargs
     kwargs
     verbose
+    restart_guess
 end
 
 Base.eltype(::FIRKCacheExpand{iip, T}) where {iip, T} = T
@@ -84,7 +86,9 @@ Base.eltype(::FIRKCacheExpand{iip, T}) where {iip, T} = T
 function extend_y(y, N::Int, stage::Int)
     y_extended = similar(y.u, (N - 1) * (stage + 1) + 1)
     for (i, ctr) in enumerate(2:(stage + 1):((N - 1) * (stage + 1) + 1))
-        @views fill!(y_extended[ctr:(ctr + stage)], y.u[i + 1])
+        for j in ctr:(ctr + stage)
+            y_extended[j] = copy(y.u[i + 1])
+        end
     end
     y_extended[1] = y.u[1]
     return VectorOfArray(y_extended)
@@ -295,7 +299,8 @@ function init_nested(
         alg_order(alg), stage, M, size(u0), f, prob.f.mass_matrix, algebraic_indices, bc, prob_, prob.problem_type, prob.p,
         alg, TU, ITU, f_prototype, bcresid_prototype, mesh, mesh_dt, k_discrete,
         y, y₀, residual, fᵢ_cache, fᵢ₂_cache, collocation_cache, defect, nestprob, resid₁_size, prob.singular_term,
-        nlsolve_kwargs, optimize_kwargs, (; abstol, dt, adaptive, controller, kwargs...), verbose_spec
+        nlsolve_kwargs, optimize_kwargs, (; abstol, dt, adaptive, controller, kwargs...), verbose_spec,
+        adaptive ? __make_restart_seed(prob, mesh, y₀.u; tune_parameters) : nothing
     )
 end
 
@@ -464,7 +469,8 @@ function init_expanded(
         alg_order(alg), stage, M, size(u0), f, prob.f.mass_matrix, algebraic_indices, bc, prob_, prob.problem_type, prob.p,
         alg, TU, ITU, f_prototype, bcresid_prototype, mesh, mesh_dt, k_discrete,
         y, y₀, residual, fᵢ_cache, fᵢ₂_cache, collocation_cache, defect, resid₁_size, prob.singular_term, nlsolve_kwargs,
-        optimize_kwargs, (; abstol, dt, adaptive, controller, kwargs...), verbose_spec
+        optimize_kwargs, (; abstol, dt, adaptive, controller, kwargs...), verbose_spec,
+        adaptive ? __make_restart_seed(prob, mesh, _y₀.u; tune_parameters) : nothing
     )
 end
 
@@ -508,12 +514,13 @@ function SciMLBase.solve!(
 
     # We do the first iteration outside the loop to preserve type-stability of the
     # `original` field of the solution
-    sol_nlprob, info, defect_norm = __perform_firk_iteration(cache, abstol, adaptive)
+    sol_nlprob, info, defect_norm, retry =
+        __perform_firk_iteration(cache, abstol, adaptive, nothing)
 
     if adaptive
         while SciMLBase.successful_retcode(info) && defect_norm > abstol
-            sol_nlprob, info,
-                defect_norm = __perform_firk_iteration(cache, abstol, adaptive)
+            sol_nlprob, info, defect_norm, retry =
+                __perform_firk_iteration(cache, abstol, adaptive, retry)
         end
     end
 
@@ -553,12 +560,13 @@ function SciMLBase.solve!(
 
     # We do the first iteration outside the loop to preserve type-stability of the
     # `original` field of the solution
-    sol_nlprob, info, defect_norm = __perform_firk_iteration(cache, abstol, adaptive)
+    sol_nlprob, info, defect_norm, retry =
+        __perform_firk_iteration(cache, abstol, adaptive, nothing)
 
     if adaptive
         while SciMLBase.successful_retcode(info) && defect_norm > abstol
-            sol_nlprob, info,
-                defect_norm = __perform_firk_iteration(cache, abstol, adaptive)
+            sol_nlprob, info, defect_norm, retry =
+                __perform_firk_iteration(cache, abstol, adaptive, retry)
         end
     end
 
@@ -587,27 +595,88 @@ function SciMLBase.solve!(
     return __build_solution(prob, odesol, sol_nlprob)
 end
 
-function __perform_firk_iteration(cache::Union{FIRKCacheExpand, FIRKCacheNested}, abstol, adaptive::Bool)
-    nlprob = __construct_problem(cache, copy(vec(cache.y₀)), copy(cache.y₀))
+firk_restart_layout(::FIRKCacheNested, nodes) = nodes
+
+function firk_restart_layout(cache::FIRKCacheExpand, nodes)
+    return extend_y(VectorOfArray(nodes), length(nodes), cache.stage).u
+end
+
+function firk_restart_guess(cache::FIRKCacheNested, mesh, fine_mesh)
+    return __interpolate_restart_guess(mesh, cache.y₀.u, fine_mesh)
+end
+
+function firk_restart_guess(cache::FIRKCacheExpand, mesh, fine_mesh)
+    nodes = __interpolate_restart_guess(mesh, @view(cache.y₀.u[1:(cache.stage + 1):end]), fine_mesh)
+    return firk_refined_stages(cache, mesh, fine_mesh, nodes)
+end
+
+function firk_refined_stages(cache::FIRKCacheExpand, mesh, fine_mesh, nodes)
+    stage, c = cache.stage, cache.TU.c
+    stride = stage + 1
+    u = cache.y₀.u
+    guess = firk_restart_layout(cache, nodes)
+    for i in 1:(length(fine_mesh) - 1)
+        h = fine_mesh[i + 1] - fine_mesh[i]
+        offset = (i - 1) * stride + 1
+        for j in 1:stage
+            t = fine_mesh[i] + c[j] * h
+            k = interval(mesh, t)
+            θ = (t - mesh[k]) / (mesh[k + 1] - mesh[k])
+            old_offset = (k - 1) * stride + 1
+            old_stages = @view u[(old_offset + 1):(old_offset + stage)]
+            guess[offset + j] = only(__interpolate_restart_guess(c, old_stages, (θ,)))
+        end
+    end
+    return guess
+end
+
+firk_refined_stages(::FIRKCacheNested, mesh, fine_mesh, nodes) = nodes
+
+function firk_restart!(cache, seed, mesh, mesh_dt, prob, sol, u, info)
+    fallback = firk_restart_layout(cache, __sample_restart_seed(cache.restart_guess, cache.mesh))
+    retry = (; mesh, mesh_dt, prob, sol, u = copy(u), info, fallback = collect(vec(VectorOfArray(fallback))))
+    __expand_cache!(cache)
+    foreach(copyto!, cache.y₀.u, seed)
+    return retry
+end
+
+function __perform_firk_iteration(
+        cache::Union{FIRKCacheExpand, FIRKCacheNested}, abstol, adaptive::Bool, retry
+    )
+    fallback = retry === nothing ? nothing : retry.fallback
+    nlprob = __construct_problem(cache, copy(vec(cache.y₀)), copy(cache.y₀), fallback)
+    if nlprob === nothing
+        copyto!(resize!(cache.mesh, length(retry.mesh)), retry.mesh)
+        copyto!(resize!(cache.mesh_dt, length(retry.mesh_dt)), retry.mesh_dt)
+        __expand_cache!(cache)
+        recursive_unflatten!(cache.y₀, retry.u)
+        __restart_residual_norm(retry.prob, retry.u)
+        return retry.sol, retry.info, 2 * abstol, nothing
+    end
     solve_alg = __concrete_solve_algorithm(nlprob, cache.alg.nlsolve, cache.alg.optimize)
     kwargs = __concrete_kwargs(
         cache.alg.nlsolve, cache.alg.optimize, cache.nlsolve_kwargs, cache.optimize_kwargs,
         cache.verbose
     )
+    initial_u = adaptive ? copy(nlprob.u0) : nlprob.u0
     sol_nlprob = __internal_solve(nlprob, solve_alg; kwargs...)
     recursive_unflatten!(cache.y₀, sol_nlprob.u)
 
     defect_norm = 2 * abstol
 
     # Early terminate if non-adaptive
-    adaptive || return sol_nlprob, sol_nlprob.retcode, defect_norm
+    adaptive || return sol_nlprob, sol_nlprob.retcode, defect_norm, nothing
 
     info::ReturnCode.T = sol_nlprob.retcode
 
     if info == ReturnCode.Success # Nonlinear Solve was successful
         defect_norm = defect_estimate!(cache)
         # The defect is greater than 10%, the solution is not acceptable
-        defect_norm > cache.alg.defect_threshold && (info = ReturnCode.Failure)
+        if !isfinite(defect_norm)
+            info = ReturnCode.Unstable
+        elseif defect_norm > cache.alg.defect_threshold
+            info = ReturnCode.Failure
+        end
     end
 
     if info == ReturnCode.Success # Nonlinear Solve Successful and defect norm is acceptable
@@ -615,46 +684,59 @@ function __perform_firk_iteration(cache::Union{FIRKCacheExpand, FIRKCacheNested}
             # We construct a new mesh to equidistribute the defect
             mesh, mesh_dt, _, info = mesh_selector!(cache)
             if info == ReturnCode.Success
-                __resize!(cache.y₀.u, length(cache.mesh), cache.M, cache.TU)
+                nodes = [similar(first(cache.y₀.u)) for _ in cache.mesh]
                 for (i, m) in enumerate(cache.mesh)
-                    interp_eval!(cache.y₀.u[i], cache, m, mesh, mesh_dt)
+                    interp_eval!(nodes[i], cache, m, mesh, mesh_dt)
                 end
-                __expand_cache!(cache)
+                seed = firk_refined_stages(cache, mesh, cache.mesh, nodes)
+                retry = firk_restart!(
+                    cache, seed, mesh, mesh_dt, nlprob, sol_nlprob,
+                    sol_nlprob.u, ReturnCode.Unstable
+                )
+                return sol_nlprob, ReturnCode.Success, 2 * abstol, retry
             end
         end
-    else # Something bad happened
-        # We cannot obtain a solution for the current mesh
-        if 2 * (length(cache.mesh) - 1) > cache.alg.max_num_subintervals
-            # New mesh would be too large
-            info = ReturnCode.Failure
-        else
-            half_mesh!(cache)
-            __expand_cache!(cache)
-            recursivefill!(cache.y₀, 0)
-            info = ReturnCode.Success # Force a restart
+    else
+        best = __best_restart_iterate(nlprob, initial_u, sol_nlprob.u)
+        if best !== sol_nlprob.u
+            recursive_unflatten!(cache.y₀, best)
+            sol_nlprob = __retain_restart_solution(nlprob, sol_nlprob, best)
         end
+        if 2 * (length(cache.mesh) - 1) > cache.alg.max_num_subintervals
+            __restart_residual_norm(nlprob, best)
+            return sol_nlprob, info, defect_norm, nothing
+        end
+
+        mesh, mesh_dt = copy(cache.mesh), copy(cache.mesh_dt)
+        fine_mesh, fine_dt = half_mesh!(copy(mesh), copy(mesh_dt))
+        seed = firk_restart_guess(cache, mesh, fine_mesh)
+        copyto!(resize!(cache.mesh, length(fine_mesh)), fine_mesh)
+        copyto!(resize!(cache.mesh_dt, length(fine_dt)), fine_dt)
+        retry = firk_restart!(cache, seed, mesh, mesh_dt, nlprob, sol_nlprob, best, info)
+        return sol_nlprob, ReturnCode.Success, 2 * abstol, retry
     end
 
-    return sol_nlprob, info, defect_norm
+    return sol_nlprob, info, defect_norm, nothing
 end
 
 # Constructing the Nonlinear Problem
 function __construct_problem(
         cache::Union{FIRKCacheNested{iip}, FIRKCacheExpand{iip}},
-        y::AbstractVector, y₀::AbstractVectorOfArray
+        y::AbstractVector, y₀::AbstractVectorOfArray,
+        fallback::Union{Nothing, AbstractVector} = nothing
     ) where {iip}
     constraint = (!isnothing(cache.prob.f.inequality)) ||
         (!isnothing(cache.prob.f.equality)) ||
         (!isnothing(cache.prob.lb)) ||
         (!isnothing(cache.prob.ub))
-    return __construct_problem(cache, y, y₀, Val(constraint))
+    return __construct_problem(cache, y, y₀, Val(constraint), fallback)
 end
 
 # Constructing the Nonlinear Problem
 function __construct_problem(
         cache::Union{FIRKCacheNested{iip}, FIRKCacheExpand{iip}},
-        y::AbstractVector, y₀::AbstractVectorOfArray, constraint
-    ) where {iip}
+        y::AbstractVector, y₀::AbstractVectorOfArray, constraint::Val{constrained}, fallback
+    ) where {iip, constrained}
     pt = cache.problem_type
     (; jac_alg) = cache.alg
 
@@ -720,6 +802,16 @@ function __construct_problem(
         )
     end
 
+    if fallback !== nothing
+        ncols = length(y) ÷ cache.M
+        nstate = if constrained && cache isa FIRKCacheExpand && pt isa StandardBVProblem
+            length(cache.f_prototype)
+        else
+            cache.M
+        end
+        nres = length(cache.bcresid_prototype) + nstate * (ncols - 1)
+        __select_collocation_restart!(cache, loss, y, nres, fallback) || return nothing
+    end
     return __construct_problem(cache, y, loss_bc, loss_collocation, loss, pt, constraint)
 end
 

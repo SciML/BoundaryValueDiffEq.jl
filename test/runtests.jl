@@ -20,6 +20,7 @@ run_tests(;
     # group from test_groups.toml.
     core = function ()
         @time @safetestset "Adaptivity Tests" include("misc/adaptivity_tests.jl")
+        @time @safetestset "Adaptive Retry Tests" include("misc/adaptive_retry_tests.jl")
         @time @safetestset "Initial Guess Tests" include("misc/initial_guess_tests.jl")
         @time @safetestset "Scalar BVP Tests" include("misc/scalar_tests.jl")
         @time @safetestset "Non-Vector Input Tests" include("misc/non_vector_input_tests.jl")
@@ -43,6 +44,7 @@ run_tests(;
         # runs the same body as Core so `GROUP=Misc` works in addition to "All".
         "Misc" => function ()
             @time @safetestset "Adaptivity Tests" include("misc/adaptivity_tests.jl")
+            @time @safetestset "Adaptive Retry Tests" include("misc/adaptive_retry_tests.jl")
             @time @safetestset "Initial Guess Tests" include("misc/initial_guess_tests.jl")
             @time @safetestset "Scalar BVP Tests" include("misc/scalar_tests.jl")
             @time @safetestset "Non-Vector Input Tests" include("misc/non_vector_input_tests.jl")

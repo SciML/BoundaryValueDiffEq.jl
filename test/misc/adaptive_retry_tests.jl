@@ -1,0 +1,120 @@
+using BoundaryValueDiffEq
+using BoundaryValueDiffEqMIRK: NewtonRaphson
+using LinearAlgebra: norm
+using Test
+
+@testset "Adaptive retry keeps a finite profile" begin
+    function rhs!(du, u, p, t)
+        du[1] = inv(u[1])
+        du[2] = zero(u[2])
+        return nothing
+    end
+    left!(res, u, p) = (res[1] = u[1] - 1; nothing)
+    right!(res, u, p) = (res[1] = u[2] - 1; nothing)
+    sample_times = Float64[]
+    function guess(p, t)
+        push!(sample_times, t)
+        return [10.0 + t, 2.0]
+    end
+    prob = TwoPointBVProblem(
+        rhs!, (left!, right!), guess, (0.0, 1.0);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    nlsolve = NewtonRaphson()
+    nlsolve_kwargs = (; abstol = 1.0e-8, maxiters = 1)
+    algs = (
+        "MIRK" => MIRK4(; nlsolve, max_num_subintervals = 8),
+        "FIRK expanded" => RadauIIa3(; nlsolve, max_num_subintervals = 8, nested_nlsolve = false),
+        "FIRK nested" => RadauIIa3(; nlsolve, max_num_subintervals = 8, nested_nlsolve = true),
+    )
+    for (name, alg) in algs
+        @testset "$name" begin
+            empty!(sample_times)
+            sol = solve(prob, alg; dt = 0.25, nlsolve_kwargs)
+            @test length(sol.t) == 9
+            @test all(u -> isfinite(u[1]) && u[1] > 0, sol.u)
+            @test all(isfinite, sol.original.resid)
+            @test 0.125 in sample_times
+            cold = solve(prob, alg; dt = 0.125, adaptive = false, nlsolve_kwargs)
+            @test norm(sol.original.resid, Inf) < norm(cold.original.resid, Inf)
+        end
+    end
+end
+
+@testset "Unusable refined guesses preserve the coarse solution" begin
+    function rhs!(du, u, p, t)
+        du[1] = 1
+        return nothing
+    end
+    function bc!(res, u, p, t)
+        res[1] = length(t) > 5 ? NaN : first(u)[1]^2 - 1
+        return nothing
+    end
+    guess(p, t) = [2.0 + t]
+    prob = BVProblem(BVPFunction(rhs!, bc!; bcresid_prototype = zeros(1)), guess, (0.0, 1.0))
+    alg = MIRK4(; nlsolve = NewtonRaphson(), max_num_subintervals = 8)
+    nlsolve_kwargs = (; abstol = 1.0e-8, maxiters = 1)
+    coarse = solve(prob, alg; dt = 0.25, adaptive = false, nlsolve_kwargs)
+    sol = solve(prob, alg; dt = 0.25, nlsolve_kwargs)
+    @test sol.retcode == coarse.retcode == ReturnCode.MaxIters
+    @test sol.t == coarse.t
+    @test sol.u ≈ coarse.u
+    @test sol(0.125)[1] ≈ first(coarse.u)[1] + 0.125
+end
+
+@testset "MIRK auxiliary estimates preserve the coarse solution" begin
+    function zero_rhs!(du, u, p, t)
+        fill!(du, 0)
+        return nothing
+    end
+    function bc!(res, u, p, mesh)
+        y = u(first(mesh))
+        res[1] = y[1] - 1
+        δ = y[2] - 2
+        res[2] = length(mesh) == 3 ? δ : δ^3 + δ - 2
+        return nothing
+    end
+    prob = BVProblem(zero_rhs!, bc!, [1.0, 2.0], (0.0, 1.0))
+    alg = MIRK4(; nlsolve = NewtonRaphson())
+    global_error = GlobalErrorControl(; method = REErrorControl())
+    for controller in (
+            global_error, SequentialErrorControl(; global_error), HybridErrorControl(; global_error),
+        )
+        sol = solve(prob, alg; dt = 0.5, controller, nlsolve_kwargs = (; maxiters = 1))
+        @test sol.retcode == ReturnCode.MaxIters
+        @test length(sol.t) == 3
+        @test sol(0.25) ≈ [1.0, 2.0]
+    end
+
+    rhs!(du, u, p, t) = (du[1] = t^4; nothing)
+    left!(res, u, p, mesh) = (res[1] = u(first(mesh))[1] - 1; nothing)
+    ho_prob = BVProblem(rhs!, left!, [1.0], (0.0, 1.0))
+    options = (; dt = 0.5, nlsolve_kwargs = (; abstol = 1.0e-12))
+    coarse = solve(ho_prob, alg; options..., adaptive = false)
+    ho = solve(ho_prob, alg; options..., controller = GlobalErrorControl(), abstol = 0.1)
+    @test successful_retcode(ho)
+    @test abs(last(coarse.u)[1] - 1.2) > 1.0e-6
+    @test ho.u ≈ coarse.u
+    @test ho(1.0) ≈ last(coarse.u)
+end
+
+@testset "Nonfinite coarse defect triggers a real retry" begin
+    function rhs!(du, u, samples, t)
+        du[1] = t in samples ? NaN : 1.0
+        du[2] = 0.0
+        return nothing
+    end
+    left!(r, u, p) = (r[1] = u[1] - 1; nothing)
+    right!(r, u, p) = (r[1] = u[2] - 2; nothing)
+    dt = 0.25
+    samples = (0.226 * dt,)
+    prob = TwoPointBVProblem(
+        rhs!, (left!, right!), [1.0, 2.0], (0.0, 1.0), samples;
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    sol = solve(prob, MIRK4(max_num_subintervals = 8); dt)
+    @test sol.retcode == ReturnCode.Success
+    @test length(sol.t) == 9
+    @test length(sol.original.u) == 2length(sol.t)
+    @test last(sol.u) ≈ [2.0, 2.0]
+end

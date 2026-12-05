@@ -414,7 +414,7 @@ an interpolant
         yᵢ₂ .= (z₂′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
         est₂ = maximum(abs, yᵢ₂)
 
-        defect.u[i] .= est₁ > est₂ ? yᵢ₁ : yᵢ₂
+        defect.u[i] .= !isfinite(est₁) || est₁ > est₂ ? yᵢ₁ : yᵢ₂
         ctr += stage + 1 # Advance one step
     end
 
@@ -463,7 +463,7 @@ end
         yᵢ₂ .= (z₂′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
         est₂ = maximum(abs, yᵢ₂)
 
-        defect.u[i] .= est₁ > est₂ ? yᵢ₁ : yᵢ₂
+        defect.u[i] .= !isfinite(est₁) || est₁ > est₂ ? yᵢ₁ : yᵢ₂
         ctr += stage + 1 # Advance one step
     end
 
@@ -521,7 +521,7 @@ end
         yᵢ₂ .= (z₂′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
         est₂ = maximum(abs, yᵢ₂)
 
-        defect.u[i] .= est₁ > est₂ ? yᵢ₁ : yᵢ₂
+        defect.u[i] .= !isfinite(est₁) || est₁ > est₂ ? yᵢ₁ : yᵢ₂
     end
 
     return maximum(Base.Fix1(maximum, abs), defect)
@@ -578,7 +578,7 @@ end
         yᵢ₂ .= (z₂′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
         est₂ = maximum(abs, yᵢ₂)
 
-        defect.u[i] .= est₁ > est₂ ? yᵢ₁ : yᵢ₂
+        defect.u[i] .= !isfinite(est₁) || est₁ > est₂ ? yᵢ₁ : yᵢ₂
     end
 
     return maximum(Base.Fix1(maximum, abs), defect)
