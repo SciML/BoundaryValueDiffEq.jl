@@ -1,0 +1,219 @@
+using BoundaryValueDiffEqShooting, Test
+import SciMLBase
+using OrdinaryDiffEqTsit5: Tsit5
+
+@testset "Multiple shooting retains the nonlinear iterate across grids" begin
+    rhs!(du, u, p, t) = (fill!(du, 0.0); nothing)
+    function bc!(r, sol, p, t)
+        r[1] = sol.u[end][1]^2 - 2
+        r[2] = sol.u[1][2] - 1
+        return nothing
+    end
+    left!(r, u, p) = (r[1] = u[2] - 1; nothing)
+    right!(r, u, p) = (r[1] = u[1]^2 - 2; nothing)
+    tspan = (0.0, 1.0)
+    problems = (
+        BVProblem(rhs!, bc!, ones(2), tspan),
+        TwoPointBVProblem(rhs!, (left!, right!), ones(2), tspan; bcresid_prototype = (zeros(1), zeros(1))),
+    )
+    for prob in problems
+        sol = solve(
+            prob, MultipleShooting(4, Tsit5(); nlsolve = NewtonRaphson(), grid_coarsening = [4, 2]);
+            ensemblealg = EnsembleSerial(), nlsolve_kwargs = (; abstol = 1.0e-5, maxiters = 1),
+        )
+        @test sol.retcode == ReturnCode.Success
+        @test first(sol.u)[1] ≈ sqrt(2) atol = 3.0e-6
+    end
+end
+
+@testset "Shooting initialization preserves the supplied state" begin
+    rhs!(du, u, p, t) = (du[1] = 1.0; nothing)
+    bc!(r, sol, p, t) = (r[1] = sol.u[1][1] - 2; nothing)
+    prob = BVProblem(rhs!, bc!, [2.0], (0.0, 1.0))
+    ode_alg = Tsit5()
+    odeprob = ODEProblem(rhs!, prob.u0, prob.tspan)
+    odecache = init(odeprob, ode_alg; adaptive = false, dt = 0.25, maxiters = 1)
+    guess = BoundaryValueDiffEqShooting.__multiple_shooting_initialize!(
+        Float64[], prob, MultipleShooting(4, ode_alg), Val(false), 4, odecache;
+        verbose_spec = DEFAULT_VERBOSE,
+    )
+    @test guess == fill(2.0, 5)
+end
+
+struct WorseningShootingSolver <: SciMLBase.AbstractNonlinearAlgorithm
+    called::Base.RefValue{Bool}
+end
+
+function SciMLBase.__solve(
+        prob::SciMLBase.NonlinearProblem, alg::WorseningShootingSolver; kwargs...
+    )
+    alg.called[] = true
+    u = fill(10.0, length(prob.u0))
+    resid = prob.f(u, prob.p)
+    return SciMLBase.build_solution(prob, alg, u, resid; retcode = ReturnCode.Failure)
+end
+
+function SciMLBase.__solve(
+        prob::SciMLBase.NonlinearProblem{U, true}, alg::WorseningShootingSolver; kwargs...
+    ) where {U}
+    alg.called[] = true
+    u = fill(10.0, length(prob.u0))
+    resid = similar(prob.f.resid_prototype)
+    prob.f(resid, u, prob.p)
+    return SciMLBase.build_solution(prob, alg, u, resid; retcode = ReturnCode.Failure)
+end
+
+@testset "Shooting validates retry candidates" begin
+    @testset "Failed nonlinear solves preserve the better seed" begin
+        starting_nodes = [1.25]
+        prob = SciMLBase.NonlinearProblem((u, p) -> u .- 1, copy(starting_nodes))
+        nlsolve = WorseningShootingSolver(Ref(false))
+        BoundaryValueDiffEqShooting.__update_shooting_nodes!(
+            starting_nodes, prob, MultipleShooting(4, Tsit5(); nlsolve);
+            verbose_spec = DEFAULT_VERBOSE,
+            nlsolve_kwargs = (;), optimize_kwargs = (;),
+        )
+        @test nlsolve.called[]
+        @test starting_nodes == [1.25]
+    end
+
+    @testset "Final shooting retains the better finite iterate" begin
+        rhs!(du, u, p, t) = (du[1] = 0.0; nothing)
+        bc!(r, sol, p, t) = (r[1] = sol.u[end][1] - 1.25; nothing)
+        prob = BVProblem(rhs!, bc!, [1.25], (0.0, 1.0))
+        nlsolve = WorseningShootingSolver(Ref(false))
+        sol = BoundaryValueDiffEqShooting.__solve_shooting(
+            prob, Shooting(Tsit5(); nlsolve); restart_guess = [2.0]
+        )
+        @test nlsolve.called[]
+        @test sol.retcode == ReturnCode.Failure
+        @test first(sol.u) == [1.25]
+        @test sol.original.resid == [0.0]
+    end
+
+    @testset "Final shooting rejects two truncated trajectories" begin
+        rhs!(du, u, p, t) = (du[1] = 1.0; nothing)
+        bc!(r, sol, p, t) = (r[1] = sol.u[end][1] - 2; nothing)
+        prob = BVProblem(rhs!, bc!, [2.0], (0.0, 1.0))
+        nlsolve = WorseningShootingSolver(Ref(false))
+        sol = BoundaryValueDiffEqShooting.__solve_shooting(
+            prob, Shooting(Tsit5(); nlsolve); restart_guess = [1.0],
+            odesolve_kwargs = (; adaptive = false, dt = 0.25, maxiters = 1),
+        )
+        @test !nlsolve.called[]
+        @test sol.retcode == ReturnCode.InitialFailure
+        @test sol.t == [0.0]
+    end
+end
+
+@testset "Shooting samples supplied profiles at their coordinates" begin
+    rhs!(du, u, p, t) = (du[1] = 0.0; nothing)
+    bc!(r, sol, p, t) = (r[1] = sol.u[end][1] - 1; nothing)
+    tspan = (0.0, 1.0)
+    ode_alg = Tsit5()
+
+    @testset "Callable guess is sampled on a new grid" begin
+        sampled = Float64[]
+        guess(p, t) = (push!(sampled, t); [1.0 + t^2])
+        prob = BVProblem(rhs!, bc!, guess, tspan)
+        sol = solve(
+            prob, MultipleShooting(10, ode_alg; nlsolve = NewtonRaphson(), grid_coarsening = [3]);
+            ensemblealg = EnsembleSerial(),
+        )
+        @test sol.retcode == ReturnCode.Success
+        @test any(t -> t ≈ 1 / 3, sampled)
+        @test any(t -> t ≈ 2 / 3, sampled)
+    end
+
+    @testset "Timestamped guesses use their sample times" begin
+        times = [0.0, 0.1, 0.4, 0.7, 1.0]
+        odeprob = ODEProblem(rhs!, [0.0], tspan)
+        guess = SciMLBase.build_solution(odeprob, ode_alg, times, [[0.0], [1.0], [2.0], [3.0], [4.0]])
+        prob = BVProblem(rhs!, bc!, guess, tspan)
+        nodes = Float64[]
+        values = BoundaryValueDiffEqShooting.__multiple_shooting_initialize!(
+            nodes, prob, MultipleShooting(4, ode_alg), Val(true), 4, nothing,
+        )
+        @test nodes == collect(0.0:0.25:1.0)
+        @test values[2] ≈ 1.5
+    end
+end
+
+struct InvalidCoarseShootingSeed <: SciMLBase.AbstractNonlinearAlgorithm end
+
+function SciMLBase.__solve(
+        prob::SciMLBase.NonlinearProblem{U, true}, alg::InvalidCoarseShootingSeed; kwargs...
+    ) where {U}
+    u = copy(prob.u0)
+    if length(u) == 10
+        u[1:2:end] .= 2.0
+    end
+    return SciMLBase.build_solution(
+        prob, alg, u, zero(prob.f.resid_prototype); retcode = ReturnCode.Success
+    )
+end
+
+@testset "Shooting selects the retry seed before differentiation" begin
+    function rhs!(du, u, p, t)
+        if u[1] > 1.5
+            eltype(u) == Float64 || error("Differentiated the invalid shooting seed")
+            du[1] = NaN
+        else
+            du[1] = 0.0
+        end
+        du[2] = 0.0
+        return nothing
+    end
+    function bc!(r, sol, p, t)
+        r[1] = sol.u[1][1] - 1
+        r[2] = sol.u[end][2] - 1
+        return nothing
+    end
+    left!(r, u, p) = (r[1] = u[1] - 1; nothing)
+    right!(r, u, p) = (r[1] = u[2] - 1; nothing)
+    tspan = (0.0, 1.0)
+    problems = (
+        BVProblem(rhs!, bc!, ones(2), tspan),
+        TwoPointBVProblem(rhs!, (left!, right!), ones(2), tspan; bcresid_prototype = (zeros(1), zeros(1))),
+    )
+    alg = MultipleShooting(4, Tsit5(); nlsolve = InvalidCoarseShootingSeed(), grid_coarsening = [4, 2])
+    for prob in problems
+        @testset "$(typeof(prob.problem_type))" begin
+            sol = solve(prob, alg; ensemblealg = EnsembleSerial())
+            @test sol.retcode == ReturnCode.Success
+            @test first(sol.u) == ones(2)
+        end
+    end
+end
+
+struct TrackShootingSeed <: SciMLBase.AbstractNonlinearAlgorithm
+    midpoint::Base.RefValue{Float64}
+end
+
+function SciMLBase.__solve(
+        prob::SciMLBase.NonlinearProblem{U, true}, alg::TrackShootingSeed; kwargs...
+    ) where {U}
+    u = copy(prob.u0)
+    if length(u) == 10
+        u[1:2:end] .= 1:5
+    elseif length(u) == 6
+        alg.midpoint[] = u[3]
+    end
+    return SciMLBase.build_solution(
+        prob, alg, u, zero(prob.f.resid_prototype); retcode = ReturnCode.Success
+    )
+end
+
+@testset "Shooting skips a grid when both guesses fail" begin
+    rhs!(du, u, p, t) = (fill!(du, 0.0); nothing)
+    function bc!(r, sol, p, t)
+        r[1] = sol.u[1][2] - 1
+        r[2] = any(==(1 / 3), sol.t) ? Inf : sol.u[end][1] - 5
+        return nothing
+    end
+    nlsolve = TrackShootingSeed(Ref(NaN))
+    prob = BVProblem(rhs!, bc!, ones(2), (0.0, 1.0))
+    alg = MultipleShooting(4, Tsit5(); nlsolve, grid_coarsening = [4, 3, 2])
+    solve(prob, alg; ensemblealg = EnsembleSerial(), odesolve_kwargs = (; adaptive = false, dt = 0.1))
+    @test nlsolve.midpoint[] == 3.0
+end

@@ -1,7 +1,11 @@
-function SciMLBase.__solve(
+function SciMLBase.__solve(prob::BVProblem, alg_::Shooting; kwargs...)
+    return __solve_shooting(prob, alg_; kwargs...)
+end
+
+function __solve_shooting(
         prob::BVProblem, alg_::Shooting; abstol = 1.0e-6,
         odesolve_kwargs = (;), nlsolve_kwargs = (; abstol),
-        optimize_kwargs = (; abstol), verbose = true, kwargs...
+        optimize_kwargs = (; abstol), verbose = true, restart_guess = nothing, kwargs...
     )
     verbose_spec = _process_verbose_param(verbose)
 
@@ -33,16 +37,30 @@ function SciMLBase.__solve(
     actual_ode_kwargs = (; kwargs..., odesolve_kwargs...)
     # For TwoPointBVPs we don't need to save every step
     if prob.problem_type isa TwoPointBVProblem
-        ode_kwargs = (; save_everystep = false, actual_ode_kwargs...)
+        ode_kwargs = (; save_everystep = false, actual_ode_kwargs..., save_end = true)
     else
-        ode_kwargs = (; actual_ode_kwargs...)
+        ode_kwargs = (; actual_ode_kwargs..., save_end = true)
+    end
+    if restart_guess !== nothing && !all(isfinite, u0) && all(isfinite, restart_guess)
+        copyto!(u0, restart_guess)
     end
     internal_prob = ODEProblem{_unwrap_val(iip)}(prob.f, u0, prob.tspan, prob.p)
+    if restart_guess !== nothing && !all(isfinite, u0)
+        return __shooting_initial_failure(internal_prob, alg.ode_alg)
+    end
     ode_cache_loss_fn = SciMLBase.__init(internal_prob, alg.ode_alg; ode_kwargs...)
 
     loss_fn = __single_shooting_make_loss(
-        iip, ode_cache_loss_fn, bc, u0_size, prob.problem_type, resid_size
+        iip, ode_cache_loss_fn, bc, u0_size, prob.problem_type, resid_size, length(resid_prototype)
     )
+    if restart_guess !== nothing
+        seed_problem = __construct_internal_problem(
+            prob, alg, loss_fn, nothing, spzeros(eltype(u0), length(resid_prototype), length(u0)),
+            resid_prototype, u0, prob.p, length(u0), 1, nothing, iip
+        )
+        __select_restart_guess!(seed_problem, restart_guess) ||
+            return __shooting_initial_failure(internal_prob, alg.ode_alg)
+    end
 
     y_ = similar(resid_prototype)
 
@@ -54,7 +72,7 @@ function SciMLBase.__solve(
     )
 
     loss_fnₚ = __single_shooting_make_loss_p(
-        iip, prob.p, ode_cache_jac_fn, bc, u0_size, prob.problem_type, resid_size
+        iip, prob.p, ode_cache_jac_fn, bc, u0_size, prob.problem_type, resid_size, length(resid_prototype)
     )
 
     jac_prototype = __single_shooting_compute_jac_prototype(
@@ -69,7 +87,12 @@ function SciMLBase.__solve(
     )
     solve_alg = __concrete_solve_algorithm(nlprob, alg.nlsolve, alg.optimize)
     kwargs = __concrete_kwargs(alg.nlsolve, alg.optimize, nlsolve_kwargs, optimize_kwargs, verbose_spec)
+    initial_u = restart_guess === nothing ? nlprob.u0 : copy(nlprob.u0)
     nlsol = __internal_solve(nlprob, solve_alg; kwargs...)
+    if restart_guess !== nothing && !SciMLBase.successful_retcode(nlsol)
+        best = __best_restart_iterate(nlprob, initial_u, nlsol.u)
+        nlsol = __retain_restart_solution(nlprob, nlsol, best)
+    end
 
     # There is no way to reinit with the same cache with different cache. But not saving
     # the internal values gives a significant speedup. So we just create a new cache
@@ -81,11 +104,22 @@ function SciMLBase.__solve(
     return __build_solution(prob, odesol, nlsol)
 end
 
+function __shooting_initial_failure(odeprob, ode_alg)
+    return SciMLBase.build_solution(
+        odeprob, ode_alg, [first(odeprob.tspan)], [odeprob.u0];
+        retcode = ReturnCode.InitialFailure, calculate_error = false
+    )
+end
+
+function __shooting_reached_end(sol, endpoint)
+    return SciMLBase.successful_retcode(sol) && !isempty(sol.t) && last(sol.t) == endpoint
+end
+
 # Helper functions with Val dispatch for type stability
 
 # Loss function creation
 function __single_shooting_make_loss(
-        ::Val{true}, ode_cache, bc, u0_size, problem_type, resid_size
+        ::Val{true}, ode_cache, bc, u0_size, problem_type, resid_size, resid_length
     )
     return @closure (
         du,
@@ -97,13 +131,13 @@ function __single_shooting_make_loss(
 end
 
 function __single_shooting_make_loss(
-        ::Val{false}, ode_cache, bc, u0_size, problem_type, resid_size
+        ::Val{false}, ode_cache, bc, u0_size, problem_type, resid_size, resid_length
     )
     return @closure (
         u,
         p,
     ) -> __single_shooting_loss(
-        u, p, ode_cache, bc, u0_size, problem_type
+        u, p, ode_cache, bc, u0_size, problem_type, resid_length
     )
 end
 
@@ -118,7 +152,7 @@ end
 
 # Loss function for jacobian computation (with fixed p)
 function __single_shooting_make_loss_p(
-        ::Val{true}, p, ode_cache, bc, u0_size, problem_type, resid_size
+        ::Val{true}, p, ode_cache, bc, u0_size, problem_type, resid_size, resid_length
     )
     return @closure (
         du,
@@ -129,10 +163,10 @@ function __single_shooting_make_loss_p(
 end
 
 function __single_shooting_make_loss_p(
-        ::Val{false}, p, ode_cache, bc, u0_size, problem_type, resid_size
+        ::Val{false}, p, ode_cache, bc, u0_size, problem_type, resid_size, resid_length
     )
     return @closure (u) -> __single_shooting_loss(
-        u, p, ode_cache, bc, u0_size, problem_type
+        u, p, ode_cache, bc, u0_size, problem_type, resid_length
     )
 end
 
@@ -181,6 +215,10 @@ function __single_shooting_loss!(
 
     SciMLBase.reinit!(cache, reshape(u0_, u0_size))
     odesol = solve!(cache)
+    if !__shooting_reached_end(odesol, last(odesol.prob.tspan))
+        fill!(resid_, Inf)
+        return nothing
+    end
 
     eval_bc_residual!(resid, pt, bc, odesol, p)
 
@@ -195,15 +233,22 @@ function __single_shooting_loss!(
 
     SciMLBase.reinit!(cache, reshape(u0_, u0_size))
     odesol = solve!(cache)
+    if !__shooting_reached_end(odesol, last(odesol.prob.tspan))
+        fill!(resid_, Inf)
+        return nothing
+    end
 
     eval_bc_residual!(resid, pt, bc, odesol, p)
 
     return nothing
 end
 
-function __single_shooting_loss(u, p, cache, bc::BC, u0_size, pt) where {BC}
+function __single_shooting_loss(u, p, cache, bc::BC, u0_size, pt, resid_length) where {BC}
     SciMLBase.reinit!(cache, reshape(u, u0_size))
     odesol = solve!(cache)
+    if !__shooting_reached_end(odesol, last(odesol.prob.tspan))
+        return fill!(similar(u, resid_length), Inf)
+    end
     return __vec(eval_bc_residual(pt, bc, odesol, p))
 end
 

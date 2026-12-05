@@ -16,8 +16,9 @@ using BoundaryValueDiffEqCore: BoundaryValueDiffEqCore,
     __vec,
     __materialize_jacobian_algorithm, __default_nonsparse_ad,
     NoDiffCacheNeeded, DiffCacheNeeded,
-    __extract_u0,
-    __initial_guess_on_mesh,
+    __extract_u0, __extract_mesh,
+    __initial_guess_on_mesh, __make_restart_seed, __sample_restart_seed,
+    __best_restart_iterate, __retain_restart_solution, __select_restart_guess!,
     __get_non_sparse_ad, __build_solution, get_dense_ad,
     __internal_solve, _process_verbose_param, _unwrap_val
 
@@ -29,11 +30,11 @@ using ForwardDiff: ForwardDiff, pickchunksize
 using KernelAbstractions: Backend, CPU, @index, @kernel, synchronize
 using LinearAlgebra: LinearAlgebra
 using SciMLBase: SciMLBase, BVProblem, EnsembleSerial, EnsembleThreads,
-    NonlinearFunction, ODEProblem, StandardBVProblem, TwoPointBVProblem,
+    ODEProblem, StandardBVProblem, TwoPointBVProblem,
     __solve, isinplace, remake, solve, solve!
 using SciMLLogging: @SciMLMessage
 using Setfield: @set
-using SparseArrays: sparse
+using SparseArrays: sparse, spzeros
 using OrdinaryDiffEqTsit5: Tsit5
 using PreallocationTools: GeneralLazyBufferCache
 using PrecompileTools: @compile_workload, @setup_workload
