@@ -46,6 +46,7 @@
     # solution handed to the BCs may carry ForwardDiff.Duals; the lazy cache allocates a
     # matching-eltype buffer on demand and reuses it across calls.
     eval_sol_cache
+    restart_guess
 end
 
 Base.eltype(::MIRKCache{iip, T, use_both}) where {iip, T, use_both} = T
@@ -269,7 +270,7 @@ function SciMLBase.__init(
         y₀, y₀_flat, residual, fᵢ_cache, fᵢ₂_cache, collocation_cache, errors,
         new_stages, resid₁_size, prob.singular_term, nlsolve_kwargs, optimize_kwargs,
         (; abstol, dt, adaptive, controller, tune_parameters, kwargs...), verbose_spec,
-        LazyBufferCache()
+        LazyBufferCache(), __make_restart_seed(prob, mesh, y₀.u; tune_parameters, adaptive)
     )
 end
 
@@ -306,13 +307,13 @@ function SciMLBase.solve!(
 
     # We do the first iteration outside the loop to preserve type-stability of the
     # `original` field of the solution
-    sol_nlprob, info,
-        error_norm = __perform_mirk_iteration(cache, abstol, adaptive, controller)
+    sol_nlprob, info, error_norm, retry =
+        __perform_mirk_iteration(cache, abstol, adaptive, controller, nothing)
 
     if adaptive
         while SciMLBase.successful_retcode(info) && error_norm > abstol
-            sol_nlprob, info,
-                error_norm = __perform_mirk_iteration(cache, abstol, adaptive, controller)
+            sol_nlprob, info, error_norm, retry =
+                __perform_mirk_iteration(cache, abstol, adaptive, controller, retry)
         end
     end
 
@@ -341,31 +342,60 @@ function SciMLBase.solve!(
     return __build_solution(prob, odesol, sol_nlprob)
 end
 
-function __perform_mirk_iteration(cache::MIRKCache, abstol, adaptive::Bool, controller::AbstractErrorControl)
+function __perform_mirk_iteration(
+        cache::MIRKCache, abstol, adaptive::Bool, controller::AbstractErrorControl, retry
+    )
     # Refresh the flat mirror from the structured guess (in-place; no fresh allocation
     # per outer iteration). NonlinearSolve / LinearSolve still see a `Vector{T}`.
     copyto!(cache.y₀_flat, vec(cache.y₀))
-    nlprob = __construct_problem(cache, cache.y₀_flat, copy(cache.y₀))
+    fallback = retry === nothing ? nothing : retry.fallback
+    nlprob = __construct_problem(cache, cache.y₀_flat, copy(cache.y₀), fallback)
+    if nlprob === nothing
+        copyto!(resize!(cache.mesh, length(retry.mesh)), retry.mesh)
+        copyto!(resize!(cache.mesh_dt, length(retry.mesh_dt)), retry.mesh_dt)
+        __expand_cache!(cache)
+        copyto!(cache.y₀_flat, retry.u)
+        recursive_unflatten!(cache.y₀, retry.u)
+        __restart_residual_norm(retry.prob, retry.u)
+        interp_setup!(cache)
+        return retry.sol, retry.info, 2 * abstol, nothing
+    end
     solve_alg = __concrete_solve_algorithm(nlprob, cache.alg.nlsolve, cache.alg.optimize)
     kwargs = __concrete_kwargs(
         cache.alg.nlsolve, cache.alg.optimize, cache.nlsolve_kwargs, cache.optimize_kwargs,
         cache.verbose
     )
+    initial_u = adaptive ? copy(nlprob.u0) : nlprob.u0
     sol_nlprob = __internal_solve(nlprob, solve_alg; kwargs...)
+    if fallback !== nothing && !SciMLBase.successful_retcode(sol_nlprob.retcode) &&
+            fallback != initial_u && isfinite(__restart_residual_norm(nlprob, fallback))
+        fallback_u = similar(cache.y₀_flat)
+        copyto!(fallback_u, fallback)
+        recursive_unflatten!(cache.y₀, fallback_u)
+        fallback_prob = __construct_problem(cache, fallback_u, copy(cache.y₀))
+        fallback_sol = __internal_solve(fallback_prob, solve_alg; kwargs...)
+        use_fallback = SciMLBase.successful_retcode(fallback_sol.retcode)
+        if !use_fallback
+            best = __best_restart_iterate(nlprob, initial_u, sol_nlprob.u)
+            use_fallback = __best_restart_iterate(nlprob, fallback_sol.u, best) === fallback_sol.u
+        end
+        if use_fallback
+            nlprob, sol_nlprob = fallback_prob, fallback_sol
+        end
+    end
     recursive_unflatten!(cache.y₀, sol_nlprob.u)
 
     error_norm = 2 * abstol
 
     # Early terminate if non-adaptive
-    adaptive || return sol_nlprob, sol_nlprob.retcode, error_norm
+    adaptive || return sol_nlprob, sol_nlprob.retcode, error_norm, nothing
 
     info::ReturnCode.T = sol_nlprob.retcode
 
     if info == ReturnCode.Success # Nonlinear Solve was successful
-        error_norm,
-            info = error_estimate!(
-            cache, controller, cache.errors, sol_nlprob, solve_alg, abstol
-        )
+        estimate = error_estimate!(cache, controller, cache.errors, sol_nlprob, solve_alg, abstol)
+        error_norm, info = estimate
+        length(estimate) == 3 && estimate[3] && return sol_nlprob, info, error_norm, nothing
     end
 
     if info == ReturnCode.Success # Nonlinear Solve Successful and defect norm is acceptable
@@ -373,47 +403,69 @@ function __perform_mirk_iteration(cache::MIRKCache, abstol, adaptive::Bool, cont
             # We construct a new mesh to equidistribute the defect
             mesh, mesh_dt, _, info = mesh_selector!(cache, controller)
             if info == ReturnCode.Success
-                (length(mesh) < length(cache.mesh)) &&
-                    __resize!(cache.y₀.u, length(cache.mesh), cache.M)
-                # `interp_eval!` reads the old-mesh values in `cache.y₀`, so the new
-                # guess must not overwrite them until every point is evaluated.
-                y_new = [similar(cache.y₀.u[i]) for i in eachindex(cache.mesh)]
+                seed = [similar(first(cache.y₀.u)) for _ in cache.mesh]
                 for (i, m) in enumerate(cache.mesh)
-                    interp_eval!(y_new[i], cache, m, mesh, mesh_dt)
+                    interp_eval!(seed[i], cache, m, mesh, mesh_dt)
                 end
-                foreach(copyto!, cache.y₀.u, y_new)
-                __expand_cache!(cache)
+                fallback = __sample_restart_seed(cache.restart_guess, cache.mesh)
+                retry = mirk_restart!(
+                    cache, seed, fallback, mesh, mesh_dt, nlprob,
+                    sol_nlprob, sol_nlprob.u, ReturnCode.Unstable
+                )
+                return sol_nlprob, ReturnCode.Success, 2 * abstol, retry
             end
         end
-    else # Something bad happened
-        # We cannot obtain a solution for the current mesh
-        if 2 * (length(cache.mesh) - 1) > cache.alg.max_num_subintervals
-            # New mesh would be too large
-            info = ReturnCode.Failure
-        else
-            half_mesh!(cache)
-            __expand_cache!(cache)
-            recursivefill!(cache.y₀, 0)
-            info = ReturnCode.Success # Force a restart
+    else
+        best = __best_restart_iterate(nlprob, initial_u, sol_nlprob.u)
+        if best !== sol_nlprob.u
+            recursive_unflatten!(cache.y₀, best)
+            sol_nlprob = __retain_restart_solution(nlprob, sol_nlprob, best)
         end
+        if 2 * (length(cache.mesh) - 1) > cache.alg.max_num_subintervals
+            __restart_residual_norm(nlprob, best)
+            all(isfinite, best) && interp_setup!(cache)
+            return sol_nlprob, info, error_norm, nothing
+        end
+
+        mesh, mesh_dt = copy(cache.mesh), copy(cache.mesh_dt)
+        fine_mesh, fine_dt = half_mesh!(copy(mesh), copy(mesh_dt))
+        fallback = __sample_restart_seed(cache.restart_guess, fine_mesh)
+        seed = fallback
+        if all(isfinite, best)
+            seed = __interpolate_restart_guess(mesh, cache.y₀.u, fine_mesh)
+        end
+        copyto!(resize!(cache.mesh, length(fine_mesh)), fine_mesh)
+        copyto!(resize!(cache.mesh_dt, length(fine_dt)), fine_dt)
+        retry = mirk_restart!(cache, seed, fallback, mesh, mesh_dt, nlprob, sol_nlprob, best, info)
+        return sol_nlprob, ReturnCode.Success, 2 * abstol, retry
     end
 
-    return sol_nlprob, info, error_norm
+    return sol_nlprob, info, error_norm, nothing
+end
+
+function mirk_restart!(cache, seed, fallback, mesh, mesh_dt, prob, sol, u, info)
+    retry = (; mesh, mesh_dt, prob, sol, u = copy(u), info, fallback = collect(vec(VectorOfArray(fallback))))
+    __expand_cache!(cache)
+    foreach(copyto!, cache.y₀.u, seed)
+    return retry
 end
 
 # Constructing the Nonlinear Problem
-function __construct_problem(cache::MIRKCache{iip}, y::AbstractVector, y₀::AbstractVectorOfArray) where {iip}
+function __construct_problem(
+        cache::MIRKCache{iip}, y::AbstractVector, y₀::AbstractVectorOfArray,
+        fallback::Union{Nothing, AbstractVector} = nothing
+    ) where {iip}
     constraint = (!isnothing(cache.prob.f.inequality)) ||
         (!isnothing(cache.prob.f.equality)) ||
         (!isnothing(cache.prob.lb)) ||
         (!isnothing(cache.prob.ub))
-    return __construct_problem(cache, y, y₀, Val(constraint))
+    return __construct_problem(cache, y, y₀, Val(constraint), fallback)
 end
 
 function __construct_problem(
         cache::MIRKCache{iip}, y::AbstractVector,
-        y₀::AbstractVectorOfArray, constraint
-    ) where {iip}
+        y₀::AbstractVectorOfArray, constraint::Val{constrained}, fallback
+    ) where {iip, constrained}
     pt = cache.problem_type
     (; jac_alg) = cache.alg
 
@@ -479,6 +531,11 @@ function __construct_problem(
         )
     end
 
+    if fallback !== nothing
+        nstate = constrained ? length(cache.f_prototype) : cache.M
+        nres = length(cache.bcresid_prototype) + nstate * (length(cache.mesh) - 1)
+        __select_collocation_restart!(cache, loss, y, nres, fallback) || return nothing
+    end
     return __construct_problem(cache, y, loss_bc, loss_collocation, loss, pt, constraint)
 end
 

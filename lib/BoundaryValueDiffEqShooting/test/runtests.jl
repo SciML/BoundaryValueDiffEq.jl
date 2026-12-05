@@ -5,6 +5,7 @@ run_tests(;
     env = "BOUNDARYVALUEDIFFEQ_TEST_GROUP",
     core = function ()
         @time @safetestset "Shooting Basic Problems Tests" include("Core/basic_problems_tests.jl")
+        @time @safetestset "Shooting Restart Tests" include("Core/restart_tests.jl")
         @time @safetestset "Shooting NLLS Tests" include("Core/nlls_tests.jl")
         return @time @safetestset "Shooting Orbital Tests" include("Core/orbital_tests.jl")
     end,

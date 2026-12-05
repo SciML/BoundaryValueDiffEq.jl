@@ -25,7 +25,7 @@ BoundaryValueDiffEqCore = {path = "../BoundaryValueDiffEqCore"}
 SafeTestsets = "0.1.0"
 ADTypes = "1.14"
 AlmostBlockDiagonals = "0.1.10"
-BoundaryValueDiffEqCore = "2.8.1"
+BoundaryValueDiffEqCore = "2.8.6"
 ConcreteStructs = "0.2.3"
 DiffEqDevTools = "3"
 DifferentiationInterface = "0.7.15"

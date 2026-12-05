@@ -47,7 +47,7 @@ function SciMLBase.__solve(
 
     # This gets all the nshoots except the final SingleShooting case
     all_nshoots = __get_all_nshoots(alg.grid_coarsening, nshoots)
-    u_at_nodes, nodes = similar(u0, 0), typeof(first(tspan))[]
+    nodes = typeof(first(tspan))[]
 
     # Lazily builds an ODE integrator whose state element type matches `us`, for
     # AD evaluations that pass tagged states into the loss functions
@@ -75,33 +75,48 @@ function SciMLBase.__solve(
         ensemblealg, prob, alg.ode_alg, u0, maximum(all_nshoots); internal_ode_kwargs...
     )
 
+    u_at_nodes = __multiple_shooting_initialize!(
+        nodes, prob, alg, ig, nshoots, ode_cache_loss_fn;
+        kwargs..., verbose_spec, odesolve_kwargs...
+    )
+    original_seed = if has_initial_guess
+        mesh = __extract_mesh(prob.u0, tspan..., nshoots)
+        values = mesh == nodes ? eachcol(reshape(u_at_nodes, N, :)) :
+            __initial_guess_on_mesh(prob.u0, mesh, prob.p).u
+        __make_restart_seed(prob, mesh, values)
+    else
+        __make_restart_seed(prob, collect(tspan), (u0, u0))
+    end
+
     for (i, cur_nshoot) in enumerate(all_nshoots)
-        if i == 1
-            u_at_nodes = __multiple_shooting_initialize!(
-                nodes, prob, alg, ig, nshoots, ode_cache_loss_fn;
-                kwargs..., verbose_spec, odesolve_kwargs...
-            )
+        next_nodes, next_u, restart_guess = if i == 1
+            nodes, u_at_nodes, nothing
         else
-            u_at_nodes = __multiple_shooting_initialize!(
-                nodes, u_at_nodes, prob, alg, cur_nshoot, all_nshoots[i - 1], ig,
-                ode_cache_loss_fn, u0; kwargs..., verbose_spec, odesolve_kwargs...
+            trial_nodes = similar(nodes, cur_nshoot + 1)
+            trial_u = __multiple_shooting_initialize!(
+                trial_nodes, nodes, u_at_nodes, prob, cur_nshoot, ode_cache_loss_fn, u0
             )
+            values = __sample_restart_seed(original_seed, trial_nodes)
+            trial_nodes, trial_u, recursive_flatten!(similar(trial_u), values)
         end
 
-        if prob.problem_type isa TwoPointBVProblem
+        accepted = if prob.problem_type isa TwoPointBVProblem
             __solve_nlproblem!(
-                prob.problem_type, alg, bcresid_prototype, u_at_nodes, nodes,
+                prob.problem_type, alg, bcresid_prototype, next_u, next_nodes,
                 cur_nshoot, M, N, resida_len, residb_len, solve_internal_odes!, bc[1],
                 bc[2], prob, u0, ode_cache_loss_fn, ensemblealg, internal_ode_kwargs;
-                verbose, kwargs..., nlsolve_kwargs, optimize_kwargs...
+                kwargs..., verbose_spec, nlsolve_kwargs, optimize_kwargs, restart_guess
             )
         else
             __solve_nlproblem!(
-                prob.problem_type, alg, bcresid_prototype, u_at_nodes, nodes,
+                prob.problem_type, alg, bcresid_prototype, next_u, next_nodes,
                 cur_nshoot, M, N, prod(resid_size), solve_internal_odes!, bc, prob,
                 f, u0_size, u0, ode_cache_loss_fn, ensemblealg, internal_ode_kwargs;
-                verbose, kwargs..., nlsolve_kwargs, optimize_kwargs...
+                kwargs..., verbose_spec, nlsolve_kwargs, optimize_kwargs, restart_guess
             )
+        end
+        if accepted
+            nodes, u_at_nodes = next_nodes, next_u
         end
     end
 
@@ -114,9 +129,9 @@ function SciMLBase.__solve(
     shooting_alg = Shooting(alg.ode_alg, alg.nlsolve, alg.optimize, BVPJacobianAlgorithm(diffmode_shooting))
 
     single_shooting_prob = remake(prob; u0 = reshape(u_at_nodes[1:N], u0_size))
-    return __solve(
+    return __solve_shooting(
         single_shooting_prob, shooting_alg; odesolve_kwargs,
-        nlsolve_kwargs, optimize_kwargs, verbose, kwargs...
+        nlsolve_kwargs, optimize_kwargs, verbose, restart_guess = u0, kwargs...
     )
 end
 
@@ -129,7 +144,7 @@ function __solve_nlproblem!(
         ::TwoPointBVProblem, alg::MultipleShooting, bcresid_prototype, u_at_nodes,
         nodes, cur_nshoot::Int, M::Int, N::Int, resida_len::Int, residb_len::Int,
         solve_internal_odes!::S, bca::B1, bcb::B2, prob, u0, ode_cache_loss_fn,
-        ensemblealg, internal_ode_kwargs; kwargs...
+        ensemblealg, internal_ode_kwargs; restart_guess, kwargs...
     ) where {B1, B2, S}
     resid_prototype = vcat(bcresid_prototype[1], similar(u_at_nodes, cur_nshoot * N), bcresid_prototype[2])
 
@@ -141,6 +156,9 @@ function __solve_nlproblem!(
         du, u, p, cur_nshoot, nodes, prob, solve_internal_odes!,
         resida_len, residb_len, N, bca, bcb, ode_cache_loss_fn
     )
+    __select_shooting_restart!(
+        prob, alg, loss_fn, resid_prototype, u_at_nodes, M, nodes, restart_guess
+    ) || return false
 
     diffmode = if alg.jac_alg.diffmode isa AutoSparse
         sparse_jacobian_prototype = __generate_sparse_jacobian_prototype(
@@ -182,42 +200,20 @@ function __solve_nlproblem!(
         J, u, p, jac_cache, loss_fnₚ, diffmode, resid_prototype_cached, alg
     )
 
-    loss_function! = NonlinearFunction{true}(
-        loss_fn; jac = jac_fn, resid_prototype,
-        jac_prototype
-    )
-
-    # NOTE: u_at_nodes is updated inplace
     nlprob = __construct_internal_problem(
         prob, prob.problem_type, alg, loss_fn, jac_fn, jac_prototype,
-        resid_prototype, u_at_nodes, prob.p, M, length(nodes), nothing, nothing
+        resid_prototype, copy(u_at_nodes), prob.p, M, length(nodes), nothing, nothing
     )
 
-    nlsolve_alg = __concrete_solve_algorithm(nlprob, alg.nlsolve, alg.optimize)
-    # Extract verbose, nlsolve_kwargs, optimize_kwargs from merged kwargs
-    verbose_val = get(kwargs, :verbose, true)
-    verbose_spec = _process_verbose_param(verbose_val)
-    nlsolve_kw = get(kwargs, :nlsolve_kwargs, (;))
-    optimize_kw = get(kwargs, :optimize_kwargs, (;))
-
-    # Construct kwargs with nonlinear verbosity
-    concrete_kw = __concrete_kwargs(alg.nlsolve, alg.optimize, nlsolve_kw, optimize_kw, verbose_spec)
-
-    # Filter out verbose, nlsolve_kwargs, optimize_kwargs from kwargs since they're handled
-    other_kw = filter(kwargs) do (k, v)
-        k ∉ (:verbose, :nlsolve_kwargs, :optimize_kwargs)
-    end
-
-    __internal_solve(nlprob, nlsolve_alg; concrete_kw..., other_kw...)
-
-    return nothing
+    __update_shooting_nodes!(u_at_nodes, nlprob, alg; kwargs...)
+    return true
 end
 
 function __solve_nlproblem!(
         ::StandardBVProblem, alg::MultipleShooting, bcresid_prototype,
         u_at_nodes, nodes, cur_nshoot::Int, M::Int, N::Int, resid_len::Int,
         solve_internal_odes!::S, bc::BC, prob, f::F, u0_size, u0, ode_cache_loss_fn,
-        ensemblealg, internal_ode_kwargs; kwargs...
+        ensemblealg, internal_ode_kwargs; restart_guess, kwargs...
     ) where {BC, F, S}
     resid_prototype = vcat(bcresid_prototype, similar(u_at_nodes, cur_nshoot * N))
 
@@ -234,6 +230,9 @@ function __solve_nlproblem!(
         du, u, p, cur_nshoot, nodes, prob, solve_internal_odes!, resid_len,
         N, f, bc, u0_size, prob.tspan, alg.ode_alg, u0, ode_cache_loss_fn
     )
+    __select_shooting_restart!(
+        prob, alg, loss_fn, resid_prototype, u_at_nodes, M, nodes, restart_guess
+    ) || return false
 
     # ODE Part
     nonbc_diffmode = if alg.jac_alg.nonbc_diffmode isa AutoSparse
@@ -303,29 +302,37 @@ function __solve_nlproblem!(
         ode_fn, bc_fn, nonbc_diffmode, bc_diffmode, N, M, __cache_trait(alg.jac_alg)
     )
 
-    # NOTE: u_at_nodes is updated inplace
     nlprob = __construct_internal_problem(
         prob, prob.problem_type, alg, loss_fn, jac_fn, jac_prototype,
-        resid_prototype, u_at_nodes, prob.p, M, length(nodes), nothing, nothing
+        resid_prototype, copy(u_at_nodes), prob.p, M, length(nodes), nothing, nothing
+    )
+
+    __update_shooting_nodes!(u_at_nodes, nlprob, alg; kwargs...)
+    return true
+end
+
+function __select_shooting_restart!(prob, alg, loss, resid, u_at_nodes, M, nodes, fallback)
+    fallback === nothing && return true
+    jac_prototype = spzeros(eltype(u_at_nodes), length(resid), length(u_at_nodes))
+    probe = __construct_internal_problem(
+        prob, prob.problem_type, alg, loss, nothing, jac_prototype,
+        resid, u_at_nodes, prob.p, M, length(nodes), nothing, nothing
+    )
+    return __select_restart_guess!(probe, fallback)
+end
+
+function __update_shooting_nodes!(
+        u_at_nodes, nlprob, alg; verbose_spec, nlsolve_kwargs, optimize_kwargs, kwargs...
     )
     nlsolve_alg = __concrete_solve_algorithm(nlprob, alg.nlsolve, alg.optimize)
-
-    # Extract verbose, nlsolve_kwargs, optimize_kwargs from merged kwargs
-    verbose_val = get(kwargs, :verbose, true)
-    verbose_spec = _process_verbose_param(verbose_val)
-    nlsolve_kw = get(kwargs, :nlsolve_kwargs, (;))
-    optimize_kw = get(kwargs, :optimize_kwargs, (;))
-
-    # Construct kwargs with nonlinear verbosity
-    concrete_kw = __concrete_kwargs(alg.nlsolve, alg.optimize, nlsolve_kw, optimize_kw, verbose_spec)
-
-    # Filter out verbose, nlsolve_kwargs, optimize_kwargs from kwargs since they're handled
-    other_kw = filter(kwargs) do (k, v)
-        k ∉ (:verbose, :nlsolve_kwargs, :optimize_kwargs)
+    concrete_kw = __concrete_kwargs(alg.nlsolve, alg.optimize, nlsolve_kwargs, optimize_kwargs, verbose_spec)
+    sol = __internal_solve(nlprob, nlsolve_alg; concrete_kw..., kwargs...)
+    resid = hasproperty(sol, :resid) ? sol.resid : nothing
+    if all(isfinite, sol.u) && (resid === nothing || all(isfinite, resid))
+        best = SciMLBase.successful_retcode(sol) ? sol.u :
+            __best_restart_iterate(nlprob, u_at_nodes, sol.u)
+        copyto!(u_at_nodes, best)
     end
-
-    __solve(nlprob, nlsolve_alg; concrete_kw..., other_kw...)
-
     return nothing
 end
 
@@ -391,11 +398,22 @@ function __multiple_shooting_solve_internal_odes!(
         sol = solve!(odecache)
         us_[i] = deepcopy(sol.u)
         ts_[i] = deepcopy(sol.t)
-        resid_nodes[((i - 1) * N + 1):(i * N)] .= @view(us[(i * N + 1):((i + 1) * N)]) .-
-            vec(sol.u[end])
+        __shooting_continuity!(
+            @view(resid_nodes[((i - 1) * N + 1):(i * N)]),
+            @view(us[(i * N + 1):((i + 1) * N)]), sol, nodes[i + 1]
+        )
     end
 
     return reduce(vcat, us_), reduce(vcat, ts_)
+end
+
+function __shooting_continuity!(resid, u_next, sol, endpoint)
+    if __shooting_reached_end(sol, endpoint)
+        resid .= u_next .- vec(sol.u[end])
+    else
+        fill!(resid, Inf)
+    end
+    return nothing
 end
 
 # Each work item owns `odecaches[i]` and writes only to `us_[i]`, `ts_[i]` and the
@@ -412,8 +430,10 @@ end
     sol = solve!(cache)
     us_[i] = deepcopy(sol.u)
     ts_[i] = deepcopy(sol.t)
-    resid_nodes[((i - 1) * N + 1):(i * N)] .= view(us, (i * N + 1):((i + 1) * N)) .-
-        vec(sol.u[end])
+    __shooting_continuity!(
+        view(resid_nodes, ((i - 1) * N + 1):(i * N)),
+        view(us, (i * N + 1):((i + 1) * N)), sol, nodes[i + 1]
+    )
 end
 
 function __multiple_shooting_solve_internal_odes!(
@@ -498,6 +518,10 @@ end
 
     # NOTE: We need to recompute this to correctly propagate the dual numbers / gradients
     _us, _ts = solve_internal_odes!(_resid_nodes, us, p, cur_nshoots, nodes, ode_cache)
+    if !all(isfinite, _resid_nodes)
+        fill!(resid_bc, Inf)
+        return nothing
+    end
 
     odeprob = ODEProblem{iip}(f, u0, tspan, p)
     total_solution = SciMLBase.build_solution(odeprob, ode_alg, _ts, _us)
@@ -520,6 +544,10 @@ end
     resid_nodes = resid[(resid_len + 1):end]
 
     _us, _ts = solve_internal_odes!(resid_nodes, us, p, cur_nshoots, nodes, ode_cache)
+    if !all(isfinite, resid_nodes)
+        fill!(resid_bc, Inf)
+        return nothing
+    end
 
     odeprob = ODEProblem{iip}(f, u0, tspan, p)
     total_solution = SciMLBase.build_solution(odeprob, ode_alg, _ts, _us)
@@ -542,11 +570,15 @@ end
     resize!(nodes, nshoots + 1)
     nodes .= range(tspan[1], tspan[2]; length = nshoots + 1)
     u0_ = __extract_u0(u0, p, tspan[1])
-    guess = __initial_guess_on_mesh(u0, nodes, p)
+    mesh = __extract_mesh(u0, tspan..., nshoots)
+    guess = __initial_guess_on_mesh(u0, mesh, p).u
+    if mesh != nodes
+        guess = __sample_restart_seed(__make_restart_seed(prob, mesh, guess), nodes)
+    end
 
     N = length(u0_)
     u_at_nodes = similar(u0_, (nshoots + 1) * N)
-    recursive_flatten!(u_at_nodes, guess.u)
+    recursive_flatten!(u_at_nodes, guess)
 
     return u_at_nodes
 end
@@ -582,17 +614,19 @@ end
     SciMLBase.reinit!(odecache, u0; t0 = tspan[1], tf = tspan[2])
     sol = solve!(odecache)
 
-    if SciMLBase.successful_retcode(sol)
+    if __shooting_reached_end(sol, last(tspan))
         for i in eachindex(nodes)
             u_at_nodes[(i - 1) * N .+ (1:N)] .= vec(sol(nodes[i]))
         end
     else
         @SciMLMessage(
-            "Initialization using odesolve failed. Initializing using 0s. It is recommended to provide an initial guess function via `u0 = <function>(p, t)` in this case.",
+            "ODE initialization failed. Using the supplied initial state at each shooting node.",
             verbose_spec,
             :initialization
         )
-        fill!(u_at_nodes, 0)
+        for i in eachindex(nodes)
+            u_at_nodes[(i - 1) * N .+ (1:N)] .= vec(u0)
+        end
     end
 
     return u_at_nodes
@@ -600,11 +634,10 @@ end
 
 # Grid coarsening
 @views function __multiple_shooting_initialize!(
-        nodes, u_at_nodes_prev, prob, alg, nshoots,
-        old_nshoots, ig, odecache_, u0; kwargs...
+        nodes, prev_nodes, u_at_nodes_prev, prob, nshoots, odecache_, u0
     )
-    (; f, tspan, p) = prob
-    prev_nodes = copy(nodes)
+    (; tspan) = prob
+    old_nshoots = length(prev_nodes) - 1
     odecache = odecache_ isa Vector ? first(odecache_) : odecache_
 
     resize!(nodes, nshoots + 1)
@@ -642,7 +675,12 @@ end
             SciMLBase.reinit!(odecache, ustart; t0, tf = tstop)
             odesol = solve!(odecache)
 
-            u_at_nodes[idxs] .= odesol.u[end]
+            if __shooting_reached_end(odesol, tstop) && all(isfinite, odesol.u[end])
+                u_at_nodes[idxs] .= odesol.u[end]
+            else
+                uend = u_at_nodes_prev[idxs_prev .+ N]
+                u_at_nodes[idxs] .= (1 - r) .* ustart .+ r .* uend
+            end
         end
     end
 

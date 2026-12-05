@@ -308,28 +308,9 @@ end
 
 The input sol has length of `n + 1`. Divide the original mesh and u from original solution into `2n + 1` one.
 """
-function halve_sol(sol::AbstractVectorOfArray{T}, mesh) where {T}
-    new_sol = copy(sol)
-    n = length(sol.u) - 1
-    resize!(new_sol, 2 * n + 1)
-    new_sol.u[2n + 1] = sol.u[n + 1]
-    for i in (2n - 1):-2:1
-        new_sol.u[i] = new_sol.u[(i + 1) ÷ 2]
-    end
-    @simd for i in (2n):-2:2
-        new_sol.u[i] = (new_sol.u[i + 1] + new_sol.u[i - 1]) ./ T(2)
-    end
-    new_mesh = deepcopy(mesh)
-    resize!(new_mesh, 2 * n + 1)
-    new_mesh[1] = mesh[1]
-    new_mesh[end] = mesh[end]
-    for i in (2n - 1):-2:1
-        new_mesh[i] = new_mesh[(i + 1) ÷ 2]
-    end
-    for i in (2n):-2:2
-        new_mesh[i] = (new_mesh[i + 1] + new_mesh[i - 1]) / 2
-    end
-    return DiffEqArray(new_sol.u, new_mesh)
+function halve_sol(sol::AbstractVectorOfArray, mesh)
+    fine_mesh, _ = half_mesh!(copy(mesh), diff(mesh))
+    return DiffEqArray(__interpolate_restart_guess(mesh, sol.u, fine_mesh), fine_mesh)
 end
 
 """
@@ -361,6 +342,7 @@ error to estimate the error norm.
         cache::MIRKCache{iip, T}, controller::GlobalErrorControl,
         errors, sol, nlsolve_alg, abstol
     ) where {iip, T}
+    interp_setup!(cache)
     return error_estimate!(
         cache, controller, controller.method, errors, sol, nlsolve_alg, abstol
     )
@@ -406,13 +388,13 @@ end
         yᵢ₂ .= (z′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
         est₂ = maximum(abs, yᵢ₂)
 
-        errors.u[i] .= est₁ > est₂ ? yᵢ₁ : yᵢ₂
+        errors.u[i] .= !isfinite(est₁) || est₁ > est₂ ? yᵢ₁ : yᵢ₂
     end
 
     defect_norm = maximum(Base.Fix1(maximum, abs), errors.u)
 
     # The defect is greater than 10%, the solution is not acceptable
-    info = ifelse(defect_norm > controller.defect_threshold, ReturnCode.Failure, ReturnCode.Success)
+    info = __defect_retcode(defect_norm, controller.defect_threshold)
     return defect_norm, info
 end
 @views function error_estimate!(
@@ -454,14 +436,19 @@ end
         yᵢ₂ .= (z′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
         est₂ = maximum(abs, yᵢ₂)
 
-        errors.u[i] .= est₁ > est₂ ? yᵢ₁ : yᵢ₂
+        errors.u[i] .= !isfinite(est₁) || est₁ > est₂ ? yᵢ₁ : yᵢ₂
     end
 
     defect_norm = maximum(Base.Fix1(maximum, abs), errors.u)
 
     # The defect is greater than 10%, the solution is not acceptable
-    info = ifelse(defect_norm > controller.defect_threshold, ReturnCode.Failure, ReturnCode.Success)
+    info = __defect_retcode(defect_norm, controller.defect_threshold)
     return defect_norm, info
+end
+
+function __defect_retcode(defect_norm, defect_threshold)
+    isfinite(defect_norm) || return ReturnCode.Unstable
+    return defect_norm > defect_threshold ? ReturnCode.Failure : ReturnCode.Success
 end
 
 # Sequential error control
@@ -469,21 +456,17 @@ end
         cache::MIRKCache{iip, T}, controller::SequentialErrorControl,
         errors, sol, nlsolve_alg, abstol
     ) where {iip, T}
-    defect_norm,
-        info = error_estimate!(
+    defect_norm, info = error_estimate!(
         cache::MIRKCache{iip, T}, controller.defect, errors, sol, nlsolve_alg, abstol
     )
-    error_norm = defect_norm
+    SciMLBase.successful_retcode(info) || return defect_norm, info, false
     if defect_norm <= abstol
-        global_error_norm,
-            info = error_estimate!(
+        return error_estimate!(
             cache::MIRKCache{iip, T}, controller.global_error,
             controller.global_error.method, errors, sol, nlsolve_alg, abstol
         )
-        error_norm = global_error_norm
-        return error_norm, info
     end
-    return error_norm, info
+    return defect_norm, info, false
 end
 
 # Hybrid error control
@@ -494,19 +477,46 @@ function error_estimate!(
     L = length(cache.mesh) - 1
     defect = errors[:, 1:L]
     global_error = errors[:, (L + 1):end]
-    defect_norm,
-        _ = error_estimate!(
+    defect_norm, info = error_estimate!(
         cache::MIRKCache{iip, T}, controller.defect, defect, sol, nlsolve_alg, abstol
     )
-    global_error_norm,
-        _ = error_estimate!(
+    SciMLBase.successful_retcode(info) || return defect_norm, info, false
+    global_error_norm, info, aux_failed = error_estimate!(
         cache, controller.global_error, controller.global_error.method,
         global_error, sol, nlsolve_alg, abstol
     )
+    aux_failed && return global_error_norm, info, true
 
     error_norm = controller.DE * defect_norm + controller.GE * global_error_norm
+    isfinite(error_norm) || return error_norm, ReturnCode.Unstable, false
     copyto!(errors, VectorOfArray(vcat(defect.u, global_error.u)))
-    return error_norm, ReturnCode.Success
+    return error_norm, info, false
+end
+
+function __solve_mirk_error_problem(cache::MIRKCache, alg, guess, nlsolve_alg)
+    fallback = __sample_restart_seed(cache.restart_guess, guess.t)
+    seed = all(u -> all(isfinite, u), guess.u) ? guess :
+        DiffEqArray(fallback, guess.t)
+    all(u -> all(isfinite, u), seed.u) || return nothing, ReturnCode.Unstable
+
+    states = __restructure_sol(seed.u, cache.in_size)
+    high_prob = remake(cache.prob; u0 = DiffEqArray(states, seed.t))
+    high_cache = SciMLBase.__init(high_prob, alg; adaptive = false)
+    high_nlprob = __construct_problem(
+        high_cache, collect(vec(seed)), VectorOfArray(copy.(seed.u)),
+        collect(vec(VectorOfArray(fallback)))
+    )
+    high_nlprob === nothing && return nothing, ReturnCode.Unstable
+
+    kwargs = __concrete_kwargs(
+        alg.nlsolve, alg.optimize, cache.nlsolve_kwargs, cache.optimize_kwargs, cache.verbose
+    )
+    high_sol = __internal_solve(high_nlprob, nlsolve_alg; kwargs...)
+    SciMLBase.successful_retcode(high_sol) || return nothing, high_sol.retcode
+    isfinite(__restart_residual_norm(high_nlprob, high_sol.u)) ||
+        return nothing, ReturnCode.Unstable
+    recursive_unflatten!(seed, high_sol.u)
+    return seed, high_sol.retcode
 end
 
 @views function error_estimate!(
@@ -514,18 +524,13 @@ end
         global_error_control::REErrorControl, errors,
         sol, nlsolve_alg, abstol
     ) where {iip, T}
-    (; prob, alg) = cache
-
-    # Use the previous solution as the initial guess
-    high_sol = halve_sol(cache.y₀, cache.mesh)
-    new_prob = remake(prob, u0 = high_sol)
-    high_cache = SciMLBase.__init(new_prob, alg, adaptive = false)
-
-    high_nlprob = __construct_problem(high_cache, vec(high_sol), VectorOfArray(high_sol.u))
-    high_sol_original = __solve(high_nlprob, nlsolve_alg; cache.nlsolve_kwargs..., alias_u0 = true)
-    recursive_unflatten!(high_sol, high_sol_original.u)
-    error_norm = global_error(VectorOfArray(copy(high_sol.u[1:2:end])), copy(cache.y₀), errors)
-    return error_norm * 2^cache.order / (2^cache.order - 1), ReturnCode.Success
+    guess = halve_sol(cache.y₀, cache.mesh)
+    high_sol, info = __solve_mirk_error_problem(cache, cache.alg, guess, nlsolve_alg)
+    high_sol === nothing && return Inf, info, true
+    error_norm = global_error(VectorOfArray(high_sol.u[1:2:end]), cache.y₀, errors)
+    error_norm *= 2^cache.order / (2^cache.order - 1)
+    return isfinite(error_norm) ?
+        (error_norm, ReturnCode.Success, false) : (error_norm, ReturnCode.Unstable, true)
 end
 
 @views function error_estimate!(
@@ -533,23 +538,21 @@ end
         global_error_control::HOErrorControl, errors,
         sol, nlsolve_alg, abstol
     ) where {iip, T}
-    (; prob, alg) = cache
-
-    # Use the previous solution as the initial guess
-    high_sol = DiffEqArray(cache.y₀.u, cache.mesh)
-    new_prob = remake(prob, u0 = high_sol)
-    high_cache = SciMLBase.__init(new_prob, __high_order_method(alg), adaptive = false)
-
-    high_nlprob = __construct_problem(high_cache, sol.u, high_sol)
-    high_sol_nlprob = __solve(high_nlprob, nlsolve_alg; cache.nlsolve_kwargs..., alias_u0 = true)
-    recursive_unflatten!(high_sol, high_sol_nlprob)
+    guess = DiffEqArray(copy.(cache.y₀.u), copy(cache.mesh))
+    alg = __high_order_method(cache.alg)
+    high_sol, info = __solve_mirk_error_problem(cache, alg, guess, nlsolve_alg)
+    high_sol === nothing && return Inf, info, true
     error_norm = global_error(VectorOfArray(high_sol.u), cache.y₀, errors)
-    return error_norm, ReturnCode.Success
+    return isfinite(error_norm) ?
+        (error_norm, ReturnCode.Success, false) : (error_norm, ReturnCode.Unstable, true)
 end
 
 @inline function __high_order_method(alg::AbstractMIRK)
-    new_alg = Symbol("MIRK$(alg_order(alg) + 2)")
-    return @eval $(new_alg)()
+    constructor = getfield(@__MODULE__, Symbol("MIRK$(alg_order(alg) + 2)"))
+    return constructor(;
+        alg.nlsolve, alg.optimize, alg.jac_alg, alg.platform, alg.defect_threshold,
+        alg.max_num_subintervals,
+    )
 end
 
 @views function global_error(high_sol, low_sol, errors)
