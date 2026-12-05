@@ -48,49 +48,64 @@ function __solve_shooting(
     if restart_guess !== nothing && !all(isfinite, u0)
         return __shooting_initial_failure(internal_prob, alg.ode_alg)
     end
-    ode_cache_loss_fn = SciMLBase.__init(internal_prob, alg.ode_alg; ode_kwargs...)
-
-    loss_fn = __single_shooting_make_loss(
-        iip, ode_cache_loss_fn, bc, u0_size, prob.problem_type, resid_size, length(resid_prototype)
-    )
+    alternate = nothing
     if restart_guess !== nothing
+        transferred = copy(u0)
+        probe_cache = SciMLBase.__init(internal_prob, alg.ode_alg; ode_kwargs...)
+        probe_loss = __single_shooting_make_loss(
+            iip, probe_cache, bc, u0_size, prob.problem_type, resid_size, length(resid_prototype)
+        )
         seed_problem = __construct_internal_problem(
-            prob, alg, loss_fn, nothing, spzeros(eltype(u0), length(resid_prototype), length(u0)),
+            prob, alg, probe_loss, nothing, spzeros(eltype(u0), length(resid_prototype), length(u0)),
             resid_prototype, u0, prob.p, length(u0), 1, nothing, iip
         )
         __select_restart_guess!(seed_problem, restart_guess) ||
             return __shooting_initial_failure(internal_prob, alg.ode_alg)
+        candidate = transferred == u0 ? restart_guess : transferred
+        candidate == u0 || (alternate = candidate)
+        internal_prob = remake(internal_prob; u0)
     end
 
-    y_ = similar(resid_prototype)
+    function solve_from_seed(odeprob, seed)
+        ode_cache_loss_fn = SciMLBase.__init(odeprob, alg.ode_alg; ode_kwargs...)
+        loss_fn = __single_shooting_make_loss(
+            iip, ode_cache_loss_fn, bc, u0_size, prob.problem_type, resid_size, length(resid_prototype)
+        )
+        y_ = similar(resid_prototype)
+        jac_cache = __single_shooting_make_jac_cache(iip, y_, diffmode, seed)
+        ode_cache_jac_fn = __single_shooting_jacobian_ode_cache(
+            odeprob, jac_cache, __cache_trait(diffmode),
+            diffmode, seed, alg.ode_alg; ode_kwargs...
+        )
+        loss_fnₚ = __single_shooting_make_loss_p(
+            iip, prob.p, ode_cache_jac_fn, bc, u0_size, prob.problem_type, resid_size, length(resid_prototype)
+        )
+        jac_prototype = __single_shooting_compute_jac_prototype(
+            iip, loss_fnₚ, y_, jac_cache, diffmode, seed
+        )
+        jac_fn = __single_shooting_make_jac_fn(iip, jac_cache, diffmode, loss_fnₚ, y_, jac_prototype)
+        nlprob = __construct_internal_problem(
+            prob, alg, loss_fn, jac_fn, jac_prototype,
+            resid_prototype, seed, prob.p, length(seed), 1, nothing, iip
+        )
+        solve_alg = __concrete_solve_algorithm(nlprob, alg.nlsolve, alg.optimize)
+        solve_kwargs = __concrete_kwargs(alg.nlsolve, alg.optimize, nlsolve_kwargs, optimize_kwargs, verbose_spec)
+        return nlprob, __internal_solve(nlprob, solve_alg; solve_kwargs...)
+    end
 
-    jac_cache = __single_shooting_make_jac_cache(iip, y_, diffmode, u0)
-
-    ode_cache_jac_fn = __single_shooting_jacobian_ode_cache(
-        internal_prob, jac_cache, __cache_trait(diffmode),
-        diffmode, u0, alg.ode_alg; ode_kwargs...
-    )
-
-    loss_fnₚ = __single_shooting_make_loss_p(
-        iip, prob.p, ode_cache_jac_fn, bc, u0_size, prob.problem_type, resid_size, length(resid_prototype)
-    )
-
-    jac_prototype = __single_shooting_compute_jac_prototype(
-        iip, loss_fnₚ, y_, jac_cache, diffmode, u0
-    )
-
-    jac_fn = __single_shooting_make_jac_fn(iip, jac_cache, diffmode, loss_fnₚ, y_, jac_prototype)
-
-    nlprob = __construct_internal_problem(
-        prob, alg, loss_fn, jac_fn, jac_prototype,
-        resid_prototype, u0, prob.p, length(u0), 1, nothing, iip
-    )
-    solve_alg = __concrete_solve_algorithm(nlprob, alg.nlsolve, alg.optimize)
-    kwargs = __concrete_kwargs(alg.nlsolve, alg.optimize, nlsolve_kwargs, optimize_kwargs, verbose_spec)
-    initial_u = restart_guess === nothing ? nlprob.u0 : copy(nlprob.u0)
-    nlsol = __internal_solve(nlprob, solve_alg; kwargs...)
+    initial_u = restart_guess === nothing ? u0 : copy(u0)
+    nlprob, nlsol = solve_from_seed(internal_prob, u0)
     if restart_guess !== nothing && !SciMLBase.successful_retcode(nlsol)
         best = __best_restart_iterate(nlprob, initial_u, nlsol.u)
+        if alternate !== nothing && isfinite(__restart_residual_norm(nlprob, alternate))
+            alternate_u = similar(u0)
+            copyto!(alternate_u, alternate)
+            alternate_prob, alternate_sol = solve_from_seed(remake(internal_prob; u0 = alternate_u), alternate_u)
+            if SciMLBase.successful_retcode(alternate_sol) ||
+                    __best_restart_iterate(nlprob, alternate_sol.u, best) === alternate_sol.u
+                nlprob, nlsol, best = alternate_prob, alternate_sol, alternate_sol.u
+            end
+        end
         nlsol = __retain_restart_solution(nlprob, nlsol, best)
     end
 

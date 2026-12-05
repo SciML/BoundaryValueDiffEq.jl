@@ -451,7 +451,7 @@ end
         )
 
         @test SciMLBase.successful_retcode(sol.retcode)
-        @test norm(sol.resid, Inf) < 1.0e-6
+        @test norm(sol.resid) < 1.0e-6
     end
 end
 

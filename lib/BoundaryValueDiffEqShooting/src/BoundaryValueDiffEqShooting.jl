@@ -18,7 +18,7 @@ using BoundaryValueDiffEqCore: BoundaryValueDiffEqCore,
     NoDiffCacheNeeded, DiffCacheNeeded,
     __extract_u0, __extract_mesh,
     __initial_guess_on_mesh, __make_restart_seed, __sample_restart_seed,
-    __best_restart_iterate, __retain_restart_solution, __select_restart_guess!,
+    __best_restart_iterate, __restart_residual_norm, __retain_restart_solution, __select_restart_guess!,
     __get_non_sparse_ad, __build_solution, get_dense_ad,
     __internal_solve, _process_verbose_param, _unwrap_val
 
