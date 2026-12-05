@@ -41,7 +41,7 @@ using LinearAlgebra: LinearAlgebra
 using RecursiveArrayTools: AbstractVectorOfArray, DiffEqArray, VectorOfArray, recursivecopy
 using SciMLBase: SciMLBase, AbstractDiffEqInterpolation, BVPFunction, BVProblem,
     NonlinearProblem, ReturnCode, StandardBVProblem, TwoPointBVProblem,
-    __solve, isinplace, remake, solve
+    isinplace, remake, solve
 using Setfield: @set!
 using PreallocationTools: PreallocationTools, get_tmp, LazyBufferCache
 using PrecompileTools: @compile_workload, @setup_workload
