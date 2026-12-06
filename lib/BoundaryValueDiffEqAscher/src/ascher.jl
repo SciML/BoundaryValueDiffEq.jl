@@ -241,8 +241,22 @@ function __perform_ascher_iteration(cache::AscherCache{iip, T}, abstol, adaptive
         _nlprob = __construct_nlproblem(cache)
         nlsol = solve(_nlprob, solve_alg; kwargs...)
 
-        if nlsol.retcode == ReturnCode.MaxIters &&
-                length(cache.mesh_dt) <= cache.alg.max_num_subintervals && all(isfinite, nlsol.u)
+        retry_limit = length(cache.mesh_dt) <= cache.alg.max_num_subintervals ? 2 : 0
+        previous_residual = nothing
+        for retry in 1:retry_limit
+            (nlsol.retcode == ReturnCode.MaxIters && all(isfinite, nlsol.u)) || break
+
+            if nlsol isa SciMLBase.NonlinearSolution && !isnothing(nlsol.resid)
+                residual = norm(nlsol.resid, Inf)
+                isfinite(residual) || break
+                if retry == 2 && (isnothing(previous_residual) || !(residual < previous_residual))
+                    break
+                end
+                previous_residual = residual
+            elseif retry == 2
+                break
+            end
+
             nlsol = solve(remake(_nlprob; u0 = nlsol.u), solve_alg; kwargs...)
         end
 
