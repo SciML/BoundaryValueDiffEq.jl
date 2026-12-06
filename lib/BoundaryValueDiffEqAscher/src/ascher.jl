@@ -241,6 +241,11 @@ function __perform_ascher_iteration(cache::AscherCache{iip, T}, abstol, adaptive
         _nlprob = __construct_nlproblem(cache)
         nlsol = solve(_nlprob, solve_alg; kwargs...)
 
+        if nlsol.retcode == ReturnCode.MaxIters &&
+                length(cache.mesh_dt) <= cache.alg.max_num_subintervals && all(isfinite, nlsol.u)
+            nlsol = solve(remake(_nlprob; u0 = nlsol.u), solve_alg; kwargs...)
+        end
+
         if !SciMLBase.successful_retcode(nlsol)
             resize!(cache.mesh, length(mesh))
             copyto!(cache.mesh, mesh)

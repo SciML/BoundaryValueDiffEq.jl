@@ -676,3 +676,22 @@ end
         @test all(failed(t) ≈ collocation(t) for t in 0.0:0.0625:1.0)
     end
 end
+
+@testset "Adaptive recovery from fine nonlinear solve failure" begin
+    using LinearAlgebra: Diagonal
+    h(t) = 0.001 * (1 - (cospi(4t) * cospi(8t))^2)
+    f(u, p, t) = [t^2, (u[2] - 1)^3 + (u[2] - 1) - h(t)]
+    bc(u, p, t) = [u(0.0)[1] - 2]
+    fun = BVPFunction(f, bc; mass_matrix = Diagonal([1.0, 0.0]), bcresid_prototype = zeros(1))
+    prob = BVProblem(fun, [2.0, 1.0], (0.0, 1.0); nlls = Val(false))
+    alg = Ascher1(; nlsolve = NewtonRaphson(), max_num_subintervals = 16)
+    sol = solve(
+        prob, alg; dt = 0.5, abstol = 0.004,
+        nlsolve_kwargs = (; abstol = 1.0e-12, maxiters = 1)
+    )
+
+    @test successful_retcode(sol)
+    @test length(sol.t) > 3
+    @test maximum(abs(sol(t)[1] - (2 + t^3 / 3)) for t in 0.0:(1 / 128):1.0) < 0.004
+    @test maximum(abs(f(sol(t), nothing, t)[2]) for t in 0.0625:0.125:0.9375) < 1.0e-12
+end
