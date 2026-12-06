@@ -367,21 +367,23 @@ function __perform_mirk_iteration(
     )
     initial_u = adaptive ? copy(nlprob.u0) : nlprob.u0
     sol_nlprob = __internal_solve(nlprob, solve_alg; kwargs...)
-    if fallback !== nothing && !SciMLBase.successful_retcode(sol_nlprob.retcode) &&
-            fallback != initial_u && isfinite(__restart_residual_norm(nlprob, fallback))
-        fallback_u = similar(cache.y₀_flat)
-        copyto!(fallback_u, fallback)
-        recursive_unflatten!(cache.y₀, fallback_u)
-        fallback_prob = __construct_problem(cache, fallback_u, copy(cache.y₀))
-        fallback_sol = __internal_solve(fallback_prob, solve_alg; kwargs...)
-        use_fallback = SciMLBase.successful_retcode(fallback_sol.retcode)
-        if !use_fallback
-            best = __best_restart_iterate(nlprob, initial_u, sol_nlprob.u)
-            use_fallback = __best_restart_iterate(nlprob, fallback_sol.u, best) === fallback_sol.u
+    if fallback !== nothing && !SciMLBase.successful_retcode(sol_nlprob.retcode) && fallback != initial_u
+        if isfinite(__restart_residual_norm(nlprob, fallback))
+            fallback_u = similar(cache.y₀_flat)
+            copyto!(fallback_u, fallback)
+            recursive_unflatten!(cache.y₀, fallback_u)
+            fallback_prob = __construct_problem(cache, fallback_u, copy(cache.y₀))
+            fallback_sol = __internal_solve(fallback_prob, solve_alg; kwargs...)
+            use_fallback = SciMLBase.successful_retcode(fallback_sol.retcode)
+            if !use_fallback
+                best = __best_restart_iterate(nlprob, initial_u, sol_nlprob.u)
+                use_fallback = __best_restart_iterate(nlprob, fallback_sol.u, best) === fallback_sol.u
+            end
+            if use_fallback
+                nlprob, sol_nlprob = fallback_prob, fallback_sol
+            end
         end
-        if use_fallback
-            nlprob, sol_nlprob = fallback_prob, fallback_sol
-        end
+        __restart_residual_norm(nlprob, sol_nlprob.u)
     end
     recursive_unflatten!(cache.y₀, sol_nlprob.u)
 

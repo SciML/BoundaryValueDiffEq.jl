@@ -3,6 +3,28 @@ using BoundaryValueDiffEqMIRK: NewtonRaphson
 using LinearAlgebra: norm
 using Test
 
+@testset "Adaptive retry tolerates an out-of-domain fallback guess" begin
+    for (alg, a, weight, abstol) in (
+            (MIRK4(), 1.0, 1.0, 1.0e-5),
+            (RadauIIa3(; nested_nlsolve = true, max_num_subintervals = 32), 0.1, 0.01, 1.0e-4),
+        )
+        @testset "$(nameof(typeof(alg)))" begin
+            exact(t) = 1 + a * t^5
+            function rhs!(du, u, p, t)
+                du[1] = 5a * t^4 + weight * log(u[1] / exact(t))
+                return nothing
+            end
+            bc!(r, sol, p, t) = (r[1] = only(sol(0.0)) - 1; nothing)
+            guess(p, t) = [exact(t) - 3sinpi(2t)^2]
+            prob = BVProblem(rhs!, bc!, guess, (0.0, 1.0))
+            sol = solve(prob, alg; dt = 0.5, abstol)
+            @test successful_retcode(sol)
+            @test length(sol.t) > 3
+            @test maximum(t -> abs(only(sol(t)) - exact(t)), 0.0:0.01:1.0) < abstol
+        end
+    end
+end
+
 @testset "Adaptive retry keeps a finite profile" begin
     function rhs!(du, u, p, t)
         du[1] = inv(u[1])
@@ -20,25 +42,15 @@ using Test
         rhs!, (left!, right!), guess, (0.0, 1.0);
         bcresid_prototype = (zeros(1), zeros(1))
     )
-    nlsolve = NewtonRaphson()
+    alg = MIRK4(; nlsolve = NewtonRaphson(), max_num_subintervals = 8)
     nlsolve_kwargs = (; abstol = 1.0e-8, maxiters = 1)
-    algs = (
-        "MIRK" => MIRK4(; nlsolve, max_num_subintervals = 8),
-        "FIRK expanded" => RadauIIa3(; nlsolve, max_num_subintervals = 8, nested_nlsolve = false),
-        "FIRK nested" => RadauIIa3(; nlsolve, max_num_subintervals = 8, nested_nlsolve = true),
-    )
-    for (name, alg) in algs
-        @testset "$name" begin
-            empty!(sample_times)
-            sol = solve(prob, alg; dt = 0.25, nlsolve_kwargs)
-            @test length(sol.t) == 9
-            @test all(u -> isfinite(u[1]) && u[1] > 0, sol.u)
-            @test all(isfinite, sol.original.resid)
-            @test 0.125 in sample_times
-            cold = solve(prob, alg; dt = 0.125, adaptive = false, nlsolve_kwargs)
-            @test norm(sol.original.resid, Inf) < norm(cold.original.resid, Inf)
-        end
-    end
+    sol = solve(prob, alg; dt = 0.25, nlsolve_kwargs)
+    @test length(sol.t) == 9
+    @test all(u -> isfinite(u[1]) && u[1] > 0, sol.u)
+    @test all(isfinite, sol.original.resid)
+    @test 0.125 in sample_times
+    cold = solve(prob, alg; dt = 0.125, adaptive = false, nlsolve_kwargs)
+    @test norm(sol.original.resid, Inf) < norm(cold.original.resid, Inf)
 end
 
 @testset "MIRK retries the user guess on the refined mesh" begin

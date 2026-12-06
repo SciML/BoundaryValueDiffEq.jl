@@ -37,9 +37,9 @@ function __solve_shooting(
     actual_ode_kwargs = (; kwargs..., odesolve_kwargs...)
     # For TwoPointBVPs we don't need to save every step
     if prob.problem_type isa TwoPointBVProblem
-        ode_kwargs = (; save_everystep = false, actual_ode_kwargs..., save_end = true)
+        ode_kwargs = (; save_everystep = false, actual_ode_kwargs...)
     else
-        ode_kwargs = (; actual_ode_kwargs..., save_end = true)
+        ode_kwargs = actual_ode_kwargs
     end
     if restart_guess !== nothing && !all(isfinite, u0) && all(isfinite, restart_guess)
         copyto!(u0, restart_guess)
@@ -126,8 +126,13 @@ function __shooting_initial_failure(odeprob, ode_alg)
     )
 end
 
-function __shooting_reached_end(sol, endpoint)
-    return SciMLBase.successful_retcode(sol) && !isempty(sol.t) && last(sol.t) == endpoint
+function __shooting_reached_end(cache, sol, endpoint)
+    return SciMLBase.successful_retcode(sol) && cache.t == endpoint
+end
+
+__shooting_residual_valid(::StandardBVProblem, cache, sol) = SciMLBase.successful_retcode(sol)
+function __shooting_residual_valid(::TwoPointBVProblem, cache, sol)
+    return __shooting_reached_end(cache, sol, last(sol.prob.tspan))
 end
 
 # Helper functions with Val dispatch for type stability
@@ -230,7 +235,7 @@ function __single_shooting_loss!(
 
     SciMLBase.reinit!(cache, reshape(u0_, u0_size))
     odesol = solve!(cache)
-    if !__shooting_reached_end(odesol, last(odesol.prob.tspan))
+    if !__shooting_residual_valid(pt, cache, odesol)
         fill!(resid_, Inf)
         return nothing
     end
@@ -248,7 +253,7 @@ function __single_shooting_loss!(
 
     SciMLBase.reinit!(cache, reshape(u0_, u0_size))
     odesol = solve!(cache)
-    if !__shooting_reached_end(odesol, last(odesol.prob.tspan))
+    if !__shooting_residual_valid(pt, cache, odesol)
         fill!(resid_, Inf)
         return nothing
     end
@@ -261,7 +266,7 @@ end
 function __single_shooting_loss(u, p, cache, bc::BC, u0_size, pt, resid_length) where {BC}
     SciMLBase.reinit!(cache, reshape(u, u0_size))
     odesol = solve!(cache)
-    if !__shooting_reached_end(odesol, last(odesol.prob.tspan))
+    if !__shooting_residual_valid(pt, cache, odesol)
         return fill!(similar(u, resid_length), Inf)
     end
     return __vec(eval_bc_residual(pt, bc, odesol, p))

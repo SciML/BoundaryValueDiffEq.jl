@@ -57,10 +57,20 @@ end
     __restart_residual_norm(prob, u)
 
 Measure the current-mesh residual or constraint violation of a restart seed.
-Evaluating the residual also refreshes its collocation workspace.
+An out-of-domain seed has an infinite score. Evaluating the residual also
+refreshes its collocation workspace.
 """
-function __restart_residual_norm(prob::SciMLBase.AbstractNonlinearProblem, u)
+function __restart_residual_norm(prob, u)
     all(isfinite, u) || return Inf
+    try
+        return restart_residual_norm(prob, u)
+    catch err
+        err isa DomainError || rethrow()
+        return Inf
+    end
+end
+
+function restart_residual_norm(prob::SciMLBase.AbstractNonlinearProblem, u)
     resid = restart_residual(prob, u)
     all(isfinite, resid) || return Inf
     return LinearAlgebra.norm(resid, prob isa NonlinearLeastSquaresProblem ? 2 : Inf)
@@ -75,8 +85,7 @@ function restart_residual(prob, u)
     return prob.f(u, prob.p)
 end
 
-function __restart_residual_norm(prob::OptimizationProblem, u)
-    all(isfinite, u) || return Inf
+function restart_residual_norm(prob::OptimizationProblem, u)
     resid = similar(prob.lcons)
     prob.f.cons(resid, u, prob.p)
     all(isfinite, resid) || return Inf
@@ -131,10 +140,11 @@ Compare the two guesses using the residual on the current mesh. On a finite
 score, put the better guess in `prob.u0` and return `true`.
 """
 function __select_restart_guess!(prob, candidate)
-    current_norm = __restart_residual_norm(prob, prob.u0)
     candidate_norm = __restart_residual_norm(prob, candidate)
+    current_norm = __restart_residual_norm(prob, prob.u0)
     if isfinite(candidate_norm) && (!isfinite(current_norm) || candidate_norm < current_norm)
         copyto!(prob.u0, candidate)
+        __restart_residual_norm(prob, prob.u0)
         return true
     end
     return isfinite(current_norm)

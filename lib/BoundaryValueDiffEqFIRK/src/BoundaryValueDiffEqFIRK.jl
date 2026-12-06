@@ -21,7 +21,7 @@ using BoundaryValueDiffEqCore: BoundaryValueDiffEqCore,
     DiffCacheNeeded,
     NoDiffCacheNeeded,
     __construct_internal_problem,
-    __initial_guess_on_mesh, __best_restart_iterate, __interpolate_restart_guess, __make_restart_seed, __restart_residual_norm, __retain_restart_solution, __sample_restart_seed, __select_collocation_restart!,
+    __initial_guess_on_mesh,
     __build_solution, __split_kwargs, _sparse_like,
     get_dense_ad,
     __internal_solve, __default_sparsity_detector, __build_cost,
@@ -39,7 +39,7 @@ using KernelAbstractions: Backend, CPU, @index, @kernel, synchronize
 using LinearAlgebra: LinearAlgebra
 using NonlinearSolveFirstOrder: GaussNewton, LevenbergMarquardt
 using RecursiveArrayTools: AbstractVectorOfArray, DiffEqArray,
-    VectorOfArray, recursivecopy
+    VectorOfArray, recursivecopy, recursivefill!
 using PreallocationTools: PreallocationTools, DiffCache, get_tmp
 using PrecompileTools: @compile_workload, @setup_workload
 using Preferences: Preferences

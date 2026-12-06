@@ -2,6 +2,44 @@ using BoundaryValueDiffEqShooting, Test
 import SciMLBase
 using OrdinaryDiffEqTsit5: Tsit5
 
+@testset "Shooting boundary conditions respect ODE saving" begin
+    rhs(u, p, t) = ones(eltype(u), 1)
+    rhs!(du, u, p, t) = (du .= rhs(u, p, t); nothing)
+    bc(sol, p, t) = [only(last(sol.u)) - 2]
+    bc!(r, sol, p, t) = (r .= bc(sol, p, t); nothing)
+    saveat = [0.0, 0.25, 0.5]
+    for (f, boundary) in ((rhs!, bc!), (rhs, bc))
+        prob = BVProblem(f, boundary, [1.7], (0.0, 1.0))
+        for alg in (Shooting(Tsit5()), MultipleShooting(3, Tsit5()))
+            @testset "$(nameof(typeof(alg))), inplace=$(SciMLBase.isinplace(prob))" begin
+                sol = solve(prob, alg; odesolve_kwargs = (; save_end = false, saveat))
+                @test sol.retcode == ReturnCode.Success
+                @test sol.t == saveat
+                @test abs(only(bc(sol, prob.p, sol.t))) < 1.0e-6
+            end
+        end
+    end
+end
+
+@testset "Shooting preserves callback termination" begin
+    rhs!(du, u, p, t) = (du[1] = 1.0; nothing)
+    bc!(r, sol, p, t) = (r[1] = only(first(sol.u)) - 2; nothing)
+    prob = BVProblem(rhs!, bc!, [1.7], (0.0, 1.0))
+    callback = SciMLBase.DiscreteCallback(
+        (u, t, integrator) -> t == 0.5, SciMLBase.terminate!; save_positions = (false, true)
+    )
+    for alg in (Shooting(Tsit5()), MultipleShooting(3, Tsit5()))
+        @testset "$(nameof(typeof(alg)))" begin
+            sol = solve(prob, alg; odesolve_kwargs = (; callback, tstops = [0.5]))
+            resid = zeros(1)
+            bc!(resid, sol, prob.p, sol.t)
+            @test sol.retcode == ReturnCode.Terminated
+            @test last(sol.t) == 0.5
+            @test abs(only(resid)) < 1.0e-6
+        end
+    end
+end
+
 @testset "Multiple shooting retains the nonlinear iterate across grids" begin
     rhs!(du, u, p, t) = (fill!(du, 0.0); nothing)
     function bc!(r, sol, p, t)

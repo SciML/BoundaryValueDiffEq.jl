@@ -43,7 +43,7 @@ function SciMLBase.__solve(
         M = length(bcresid_prototype)
     end
 
-    internal_ode_kwargs = (; kwargs..., odesolve_kwargs..., save_end = true)
+    internal_ode_kwargs = (; kwargs..., odesolve_kwargs...)
 
     # This gets all the nshoots except the final SingleShooting case
     all_nshoots = __get_all_nshoots(alg.grid_coarsening, nshoots)
@@ -75,8 +75,18 @@ function SciMLBase.__solve(
         ensemblealg, prob, alg.ode_alg, u0, maximum(all_nshoots); internal_ode_kwargs...
     )
 
+    initialization_cache = if has_initial_guess
+        nothing
+    else
+        saveat = range(tspan[1], tspan[2]; length = nshoots + 1)
+        init_ode_kwargs = (;
+            internal_ode_kwargs..., saveat, save_start = true, save_end = true,
+            save_everystep = false, save_on = true, save_idxs = nothing,
+        )
+        __multiple_shooting_init_odecache(EnsembleSerial(), prob, alg.ode_alg, u0, nshoots; init_ode_kwargs...)
+    end
     u_at_nodes = __multiple_shooting_initialize!(
-        nodes, prob, alg, ig, nshoots, ode_cache_loss_fn;
+        nodes, prob, alg, ig, nshoots, initialization_cache;
         kwargs..., verbose_spec, odesolve_kwargs...
     )
     original_seed = if has_initial_guess
@@ -157,7 +167,7 @@ function __solve_nlproblem!(
         resida_len, residb_len, N, bca, bcb, ode_cache_loss_fn
     )
     __select_shooting_restart!(
-        prob, alg, loss_fn, resid_prototype, u_at_nodes, M, nodes, restart_guess
+        prob, alg, loss_fn, resid_prototype, u_at_nodes, M, nodes, restart_guess, internal_ode_kwargs
     ) || return false
 
     diffmode = if alg.jac_alg.diffmode isa AutoSparse
@@ -231,7 +241,7 @@ function __solve_nlproblem!(
         N, f, bc, u0_size, prob.tspan, alg.ode_alg, u0, ode_cache_loss_fn
     )
     __select_shooting_restart!(
-        prob, alg, loss_fn, resid_prototype, u_at_nodes, M, nodes, restart_guess
+        prob, alg, loss_fn, resid_prototype, u_at_nodes, M, nodes, restart_guess, internal_ode_kwargs
     ) || return false
 
     # ODE Part
@@ -311,13 +321,15 @@ function __solve_nlproblem!(
     return true
 end
 
-function __select_shooting_restart!(prob, alg, loss, resid, u_at_nodes, M, nodes, fallback)
-    fallback === nothing && return true
+function __select_shooting_restart!(prob, alg, loss, resid, u_at_nodes, M, nodes, fallback, ode_kwargs)
+    # A callback can terminate an interval before its continuity residual is defined.
+    fallback === nothing && get(ode_kwargs, :callback, nothing) === nothing && return true
     jac_prototype = spzeros(eltype(u_at_nodes), length(resid), length(u_at_nodes))
     probe = __construct_internal_problem(
         prob, prob.problem_type, alg, loss, nothing, jac_prototype,
         resid, u_at_nodes, prob.p, M, length(nodes), nothing, nothing
     )
+    fallback === nothing && return isfinite(__restart_residual_norm(probe, u_at_nodes))
     return __select_restart_guess!(probe, fallback)
 end
 
@@ -400,16 +412,16 @@ function __multiple_shooting_solve_internal_odes!(
         ts_[i] = deepcopy(sol.t)
         __shooting_continuity!(
             @view(resid_nodes[((i - 1) * N + 1):(i * N)]),
-            @view(us[(i * N + 1):((i + 1) * N)]), sol, nodes[i + 1]
+            @view(us[(i * N + 1):((i + 1) * N)]), odecache, sol, nodes[i + 1]
         )
     end
 
     return reduce(vcat, us_), reduce(vcat, ts_)
 end
 
-function __shooting_continuity!(resid, u_next, sol, endpoint)
-    if __shooting_reached_end(sol, endpoint)
-        resid .= u_next .- vec(sol.u[end])
+function __shooting_continuity!(resid, u_next, cache, sol, endpoint)
+    if __shooting_reached_end(cache, sol, endpoint)
+        resid .= u_next .- vec(cache.u)
     else
         fill!(resid, Inf)
     end
@@ -432,7 +444,7 @@ end
     ts_[i] = deepcopy(sol.t)
     __shooting_continuity!(
         view(resid_nodes, ((i - 1) * N + 1):(i * N)),
-        view(us, (i * N + 1):((i + 1) * N)), sol, nodes[i + 1]
+        view(us, (i * N + 1):((i + 1) * N)), cache, sol, nodes[i + 1]
     )
 end
 
@@ -614,7 +626,7 @@ end
     SciMLBase.reinit!(odecache, u0; t0 = tspan[1], tf = tspan[2])
     sol = solve!(odecache)
 
-    if __shooting_reached_end(sol, last(tspan))
+    if __shooting_reached_end(odecache, sol, last(tspan))
         for i in eachindex(nodes)
             u_at_nodes[(i - 1) * N .+ (1:N)] .= vec(sol(nodes[i]))
         end
@@ -675,8 +687,8 @@ end
             SciMLBase.reinit!(odecache, ustart; t0, tf = tstop)
             odesol = solve!(odecache)
 
-            if __shooting_reached_end(odesol, tstop) && all(isfinite, odesol.u[end])
-                u_at_nodes[idxs] .= odesol.u[end]
+            if __shooting_reached_end(odecache, odesol, tstop) && all(isfinite, odecache.u)
+                u_at_nodes[idxs] .= odecache.u
             else
                 uend = u_at_nodes_prev[idxs_prev .+ N]
                 u_at_nodes[idxs] .= (1 - r) .* ustart .+ r .* uend
