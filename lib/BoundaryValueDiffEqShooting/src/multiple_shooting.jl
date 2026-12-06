@@ -85,7 +85,7 @@ function SciMLBase.__solve(
         )
         __multiple_shooting_init_odecache(EnsembleSerial(), prob, alg.ode_alg, u0, nshoots; init_ode_kwargs...)
     end
-    u_at_nodes = __multiple_shooting_initialize!(
+    u_at_nodes, initialization_failed = __multiple_shooting_initialize!(
         nodes, prob, alg, ig, nshoots, initialization_cache;
         kwargs..., verbose_spec, odesolve_kwargs...
     )
@@ -100,7 +100,7 @@ function SciMLBase.__solve(
 
     for (i, cur_nshoot) in enumerate(all_nshoots)
         next_nodes, next_u, restart_guess = if i == 1
-            nodes, u_at_nodes, nothing
+            nodes, u_at_nodes, initialization_failed ? zero(u_at_nodes) : nothing
         else
             trial_nodes = similar(nodes, cur_nshoot + 1)
             trial_u = __multiple_shooting_initialize!(
@@ -592,7 +592,7 @@ end
     u_at_nodes = similar(u0_, (nshoots + 1) * N)
     recursive_flatten!(u_at_nodes, guess)
 
-    return u_at_nodes
+    return u_at_nodes, false
 end
 
 # No initial guess
@@ -626,13 +626,14 @@ end
     SciMLBase.reinit!(odecache, u0; t0 = tspan[1], tf = tspan[2])
     sol = solve!(odecache)
 
-    if __shooting_reached_end(odecache, sol, last(tspan))
+    reached_end = __shooting_reached_end(odecache, sol, last(tspan))
+    if reached_end
         for i in eachindex(nodes)
             u_at_nodes[(i - 1) * N .+ (1:N)] .= vec(sol(nodes[i]))
         end
     else
         @SciMLMessage(
-            "ODE initialization failed. Using the supplied initial state at each shooting node.",
+            "ODE initialization failed. Choosing between the supplied initial state and zeros at each shooting node.",
             verbose_spec,
             :initialization
         )
@@ -641,7 +642,7 @@ end
         end
     end
 
-    return u_at_nodes
+    return u_at_nodes, !reached_end
 end
 
 # Grid coarsening

@@ -527,7 +527,7 @@ end
     guess = halve_sol(cache.y₀, cache.mesh)
     high_sol, info = __solve_mirk_error_problem(cache, cache.alg, guess, nlsolve_alg)
     high_sol === nothing && return Inf, info, true
-    error_norm = global_error(VectorOfArray(high_sol.u[1:2:end]), cache.y₀, errors)
+    error_norm = global_error(VectorOfArray(collect(high_sol.u[1:2:end])), cache.y₀, errors)
     error_norm *= 2^cache.order / (2^cache.order - 1)
     return isfinite(error_norm) ?
         (error_norm, ReturnCode.Success, false) : (error_norm, ReturnCode.Unstable, true)

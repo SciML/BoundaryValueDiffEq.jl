@@ -147,3 +147,34 @@ end
     @test length(sol.original.u) == 2length(sol.t)
     @test last(sol.u) ≈ [2.0, 2.0]
 end
+
+@testset "Richardson error control accepts a successful auxiliary solve" begin
+    rhs!(du, u, p, t) = (du[1] = 5t^4; nothing)
+    bc!(res, u, p, t) = (res[1] = only(u(0.0)) - 1; nothing)
+    prob = BVProblem(rhs!, bc!, [1.0], (0.0, 1.0))
+    alg = MIRK4(; max_num_subintervals = 2)
+    global_error = GlobalErrorControl(; method = REErrorControl())
+    defect = DefectControl(; defect_threshold = 0.1)
+    for controller in (
+            global_error, SequentialErrorControl(; defect, global_error),
+            HybridErrorControl(; defect, global_error),
+        )
+        sol = solve(prob, alg; dt = 0.5, abstol = 0.01, controller)
+        @test successful_retcode(sol)
+        @test sol.t == [0.0, 0.5, 1.0]
+        @test maximum(t -> abs(only(sol(t)) - 1 - t^5), 0.0:0.01:1.0) < 0.01
+    end
+end
+
+@testset "MIRK restarts a stationary seed from zero" begin
+    rhs!(du, u, p, t) = (du[1] = 0; nothing)
+    bc!(res, u, p, t) = (res[1] = (only(u(0.0)) - 1)^2 - 0.75; nothing)
+    alg = MIRK4(; nlsolve = NewtonRaphson(), max_num_subintervals = 4)
+    nlsolve_kwargs = (; abstol = 1.0e-8, maxiters = 8)
+    for u0 in ([1.0], [0.9999999])
+        prob = BVProblem(rhs!, bc!, u0, (0.0, 1.0))
+        sol = solve(prob, alg; dt = 0.5, abstol = 1.0e-8, nlsolve_kwargs)
+        @test successful_retcode(sol)
+        @test abs((only(sol(0.0)) - 1)^2 - 0.75) < 1.0e-8
+    end
+end

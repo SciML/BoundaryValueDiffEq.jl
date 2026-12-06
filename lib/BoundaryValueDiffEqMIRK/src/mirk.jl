@@ -350,6 +350,11 @@ function __perform_mirk_iteration(
     copyto!(cache.y₀_flat, vec(cache.y₀))
     fallback = retry === nothing ? nothing : retry.fallback
     nlprob = __construct_problem(cache, cache.y₀_flat, copy(cache.y₀), fallback)
+    if nlprob === nothing && __mirk_zero_seed_allowed(cache, retry)
+        nlprob = __construct_problem(
+            cache, cache.y₀_flat, copy(cache.y₀), zero(cache.y₀_flat)
+        )
+    end
     if nlprob === nothing
         copyto!(resize!(cache.mesh, length(retry.mesh)), retry.mesh)
         copyto!(resize!(cache.mesh_dt, length(retry.mesh_dt)), retry.mesh_dt)
@@ -367,20 +372,25 @@ function __perform_mirk_iteration(
     )
     initial_u = adaptive ? copy(nlprob.u0) : nlprob.u0
     sol_nlprob = __internal_solve(nlprob, solve_alg; kwargs...)
-    if fallback !== nothing && !SciMLBase.successful_retcode(sol_nlprob.retcode) && fallback != initial_u
-        if isfinite(__restart_residual_norm(nlprob, fallback))
-            fallback_u = similar(cache.y₀_flat)
-            copyto!(fallback_u, fallback)
-            recursive_unflatten!(cache.y₀, fallback_u)
-            fallback_prob = __construct_problem(cache, fallback_u, copy(cache.y₀))
-            fallback_sol = __internal_solve(fallback_prob, solve_alg; kwargs...)
-            use_fallback = SciMLBase.successful_retcode(fallback_sol.retcode)
-            if !use_fallback
-                best = __best_restart_iterate(nlprob, initial_u, sol_nlprob.u)
-                use_fallback = __best_restart_iterate(nlprob, fallback_sol.u, best) === fallback_sol.u
+    if retry !== nothing && !SciMLBase.successful_retcode(sol_nlprob.retcode)
+        best = __best_restart_iterate(nlprob, initial_u, sol_nlprob.u)
+        tried = [initial_u]
+        for candidate in __mirk_retry_candidates(cache, retry)
+            any(==(candidate), tried) && continue
+            push!(tried, candidate)
+            isfinite(__restart_residual_norm(nlprob, candidate)) || continue
+            candidate_u = similar(cache.y₀_flat)
+            copyto!(candidate_u, candidate)
+            recursive_unflatten!(cache.y₀, candidate_u)
+            candidate_prob = __construct_problem(cache, candidate_u, copy(cache.y₀))
+            candidate_sol = __internal_solve(candidate_prob, solve_alg; kwargs...)
+            if SciMLBase.successful_retcode(candidate_sol.retcode)
+                nlprob, sol_nlprob = candidate_prob, candidate_sol
+                break
             end
-            if use_fallback
-                nlprob, sol_nlprob = fallback_prob, fallback_sol
+            if __best_restart_iterate(nlprob, candidate_sol.u, best) === candidate_sol.u
+                best = candidate_sol.u
+                nlprob, sol_nlprob = candidate_prob, candidate_sol
             end
         end
         __restart_residual_norm(nlprob, sol_nlprob.u)
@@ -412,7 +422,7 @@ function __perform_mirk_iteration(
                 fallback = __sample_restart_seed(cache.restart_guess, cache.mesh)
                 retry = mirk_restart!(
                     cache, seed, fallback, mesh, mesh_dt, nlprob,
-                    sol_nlprob, sol_nlprob.u, ReturnCode.Unstable
+                    sol_nlprob, sol_nlprob.u, ReturnCode.Unstable, false
                 )
                 return sol_nlprob, ReturnCode.Success, 2 * abstol, retry
             end
@@ -438,18 +448,36 @@ function __perform_mirk_iteration(
         end
         copyto!(resize!(cache.mesh, length(fine_mesh)), fine_mesh)
         copyto!(resize!(cache.mesh_dt, length(fine_dt)), fine_dt)
-        retry = mirk_restart!(cache, seed, fallback, mesh, mesh_dt, nlprob, sol_nlprob, best, info)
+        retry = mirk_restart!(
+            cache, seed, fallback, mesh, mesh_dt, nlprob, sol_nlprob, best, info, true
+        )
         return sol_nlprob, ReturnCode.Success, 2 * abstol, retry
     end
 
     return sol_nlprob, info, error_norm, nothing
 end
 
-function mirk_restart!(cache, seed, fallback, mesh, mesh_dt, prob, sol, u, info)
-    retry = (; mesh, mesh_dt, prob, sol, u = copy(u), info, fallback = collect(vec(VectorOfArray(fallback))))
+function mirk_restart!(cache, seed, fallback, mesh, mesh_dt, prob, sol, u, info, zero_seed)
+    retry = (;
+        mesh, mesh_dt, prob, sol, u = copy(u), info, zero_seed,
+        fallback = collect(vec(VectorOfArray(fallback))),
+    )
     __expand_cache!(cache)
     foreach(copyto!, cache.y₀.u, seed)
     return retry
+end
+
+# A failed solve restarts the refined mesh from zero as a last resort.
+function __mirk_zero_seed_allowed(cache, retry)
+    retry !== nothing && retry.zero_seed || return false
+    (; lb, ub) = cache.prob
+    return (lb === nothing || all(<=(0), lb)) && (ub === nothing || all(>=(0), ub))
+end
+
+function __mirk_retry_candidates(cache, retry)
+    candidates = [retry.fallback]
+    __mirk_zero_seed_allowed(cache, retry) && push!(candidates, zero(retry.fallback))
+    return candidates
 end
 
 # Constructing the Nonlinear Problem

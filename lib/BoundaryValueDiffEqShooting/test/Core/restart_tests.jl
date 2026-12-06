@@ -71,11 +71,12 @@ end
     ode_alg = Tsit5()
     odeprob = ODEProblem(rhs!, prob.u0, prob.tspan)
     odecache = init(odeprob, ode_alg; adaptive = false, dt = 0.25, maxiters = 1)
-    guess = BoundaryValueDiffEqShooting.__multiple_shooting_initialize!(
+    guess, failed = BoundaryValueDiffEqShooting.__multiple_shooting_initialize!(
         Float64[], prob, MultipleShooting(4, ode_alg), Val(false), 4, odecache;
         verbose_spec = DEFAULT_VERBOSE,
     )
     @test guess == fill(2.0, 5)
+    @test failed
 end
 
 struct WorseningShootingSolver <: SciMLBase.AbstractNonlinearAlgorithm
@@ -169,9 +170,10 @@ end
         guess = SciMLBase.build_solution(odeprob, ode_alg, times, [[0.0], [1.0], [2.0], [3.0], [4.0]])
         prob = BVProblem(rhs!, bc!, guess, tspan)
         nodes = Float64[]
-        values = BoundaryValueDiffEqShooting.__multiple_shooting_initialize!(
+        values, failed = BoundaryValueDiffEqShooting.__multiple_shooting_initialize!(
             nodes, prob, MultipleShooting(4, ode_alg), Val(true), 4, nothing,
         )
+        @test !failed
         @test nodes == collect(0.0:0.25:1.0)
         @test values[2] ≈ 1.5
     end
@@ -254,4 +256,17 @@ end
     alg = MultipleShooting(4, Tsit5(); nlsolve, grid_coarsening = [4, 3, 2])
     solve(prob, alg; ensemblealg = EnsembleSerial(), odesolve_kwargs = (; adaptive = false, dt = 0.1))
     @test nlsolve.midpoint[] == 3.0
+end
+
+@testset "MultipleShooting recovers from a failed whole-span initialization" begin
+    rhs!(du, u, p, t) = (du[1] = u[1]^2; nothing)
+    bc!(r, sol, p, t) = (r[1] = only(first(sol.u)) - 0.2; nothing)
+    alg = MultipleShooting(2, Tsit5(); grid_coarsening = false)
+    odesolve_kwargs = (; abstol = 1.0e-9, reltol = 1.0e-9)
+    for u0 in ([2.2], [2.0])
+        sol = solve(BVProblem(rhs!, bc!, u0, (0.0, 1.0)), alg; odesolve_kwargs)
+        @test sol.retcode == ReturnCode.Success
+        @test last(sol.t) == 1.0
+        @test maximum(abs(only(u) - 0.2 / (1 - 0.2t)) for (u, t) in zip(sol.u, sol.t)) < 1.0e-6
+    end
 end
