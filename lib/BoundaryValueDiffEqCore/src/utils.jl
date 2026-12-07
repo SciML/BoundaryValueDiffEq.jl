@@ -384,8 +384,11 @@ function __extract_problem_details(
     _u0 = if tune_parameters
         prob.p isa SciMLBase.NullParameters &&
             throw(ArgumentError("`tune_parameters` is true but `prob.p` is not set."))
-        if isempty(_t) || (first(_t), last(_t)) != prob.tspan
+        if length(_t) < 2 || (first(_t), last(_t)) != prob.tspan
             throw(ArgumentError("The ODESolution initial guess must include both endpoints of `prob.tspan`."))
+        end
+        if !issorted(_t; rev = first(_t) > last(_t)) || any(iszero, diff(_t))
+            throw(ArgumentError("The saved times of the ODESolution initial guess must be strictly monotonic."))
         end
         vcat(first(u0.u), __tunable_part(prob.p))
     else

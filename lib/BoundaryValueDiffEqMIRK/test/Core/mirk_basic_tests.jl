@@ -568,21 +568,40 @@ end
     end
 end
 
-@testset "Parameter tuning requires both endpoints in the ODESolution guess" begin
-    tspan = (0.0, 1.0)
+@testset "Parameter tuning mesh requirements for an ODESolution guess" begin
     f!(du, u, p, t) = (du[1] = p[1])
-    bca!(res, u, p) = (res[1] = u[1] - 1)
-    bcb!(res, u, p) = (res[1] = u[1] - 3)
     p = [1.0]
-    ode = SciMLBase.ODEProblem(f!, [1.0], tspan, p)
-
-    for ts in ([0.1, 0.3, 0.5, 1.0], [0.0, 0.3, 0.5, 0.6])
+    function tuned_bvp(ts, tspan)
+        bca!(res, u, p) = (res[1] = u[1] - (1 + 2 * tspan[1]))
+        bcb!(res, u, p) = (res[1] = u[1] - (1 + 2 * tspan[2]))
+        ode = SciMLBase.ODEProblem(f!, [1.0], tspan, p)
         guess = SciMLBase.build_solution(ode, nothing, ts, [[1 + t] for t in ts])
-        bvp = TwoPointBVProblem(
+        return TwoPointBVProblem(
             f!, (bca!, bcb!), guess, tspan, p;
             bcresid_prototype = (zeros(1), zeros(1)), tune_parameters = true
         )
-        @test_throws ArgumentError("The ODESolution initial guess must include both endpoints of `prob.tspan`.") solve(bvp, MIRK4())
+    end
+
+    endpoints = ArgumentError("The ODESolution initial guess must include both endpoints of `prob.tspan`.")
+    for ts in ([0.1, 0.3, 0.5, 1.0], [0.0, 0.3, 0.5, 0.6])
+        @test_throws endpoints solve(tuned_bvp(ts, (0.0, 1.0)), MIRK4())
+    end
+
+    monotonic = ArgumentError("The saved times of the ODESolution initial guess must be strictly monotonic.")
+    @testset "saved times: $ts" for ts in (
+            [0.0, 0.0, 0.25, 0.5, 1.0], [0.0, 0.5, 0.5, 1.0], [0.0, 0.7, 0.3, 1.0],
+        )
+        @test_throws monotonic solve(tuned_bvp(ts, (0.0, 1.0)), MIRK4())
+    end
+
+    @testset "tspan: $((first(ts), last(ts)))" for ts in (
+            [0.0, 0.25, 0.5, 1.0], [1.0, 0.5, 0.25, 0.0],
+        )
+        sol = solve(tuned_bvp(ts, (first(ts), last(ts))), MIRK4())
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.prob.p ≈ [2.0]
+        @test sol(first(ts))[1] ≈ 1 + 2 * first(ts)
+        @test sol(first(ts), Val{1})[1] ≈ 2
     end
 end
 
