@@ -53,3 +53,5 @@ There are several ways of providing initial guess in `BVProblem`/`TwoPointBVProb
  3. `DiffEqArray` from RecursiveArrayTools.jl.
  4. Function handle of the form `f(p, t)` for specifying initial guess on time span.
  5. `AbstractArray` represent only the possible initial condition.
+
+When [estimating unknown parameters](unknown_parameters.md) with `tune_parameters = true`, the saved times of an `ODESolution` initial guess are used as the initial mesh. They must start and end at the endpoints of `tspan` and be strictly monotonic, with no repeated times. Solutions saved around callbacks can contain repeated times.
