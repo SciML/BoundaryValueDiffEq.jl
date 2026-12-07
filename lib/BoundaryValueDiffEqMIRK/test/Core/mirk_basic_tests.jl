@@ -5,7 +5,7 @@ using BoundaryValueDiffEqCore: BVPJacobianAlgorithm, DefectControl, GlobalErrorC
     HybridErrorControl, SequentialErrorControl
 using RecursiveArrayTools: DiffEqArray, VectorOfArray
 import SciMLBase
-using SciMLBase: BVProblem, ODEFunction, TwoPointBVProblem, init, remake, solve
+using SciMLBase: BVProblem, ODEFunction, TwoPointBVProblem, init, remake, solve, solve!
 using Test
 
 for order in (2, 3, 4, 5, 6)
@@ -726,6 +726,44 @@ end
     # Ensure the initial guess is not modified in-place
     sol2 = solve(bvp2, MIRK4(), dt = 0.1, adaptive = false)
     @test bvp2.u0.u == u_guess
+end
+
+@testset "Callable initial guesses with a shared buffer" begin
+    f!(du, u, p, t) = (du[1] = p)
+    bc!(residual, u, p, t) = (residual[1] = u(0.0)[1])
+    tspan = (0.0, 1.0)
+    p = 1.0
+
+    @testset "$signature" for signature in ("guess(t)", "guess(p, t)")
+        buffer = [0.0]
+        function sample_shared!(p, t)
+            buffer[1] = p * t
+            return buffer
+        end
+        sample_fresh(p, t) = [p * t]
+        shared_guess = signature == "guess(t)" ? (t -> sample_shared!(p, t)) : sample_shared!
+        fresh_guess = signature == "guess(t)" ? (t -> sample_fresh(p, t)) : sample_fresh
+        shared_prob = BVProblem(f!, bc!, shared_guess, tspan, p; nlls = Val(false))
+        fresh_prob = BVProblem(f!, bc!, fresh_guess, tspan, p; nlls = Val(false))
+        shared_cache = init(shared_prob, MIRK4(); dt = 0.25, adaptive = false)
+        fresh_cache = init(fresh_prob, MIRK4(); dt = 0.25, adaptive = false)
+
+        shared_samples = shared_cache.y₀.u
+        @test all(sample -> sample !== buffer, shared_samples)
+        @test allunique(objectid, shared_samples)
+        @test first.(shared_samples) == shared_cache.mesh
+
+        shared_sol = solve!(shared_cache)
+        fresh_sol = solve!(fresh_cache)
+        @test SciMLBase.successful_retcode(shared_sol)
+        @test SciMLBase.successful_retcode(fresh_sol)
+        @test shared_sol.t == fresh_sol.t
+        shared_values = first.(shared_sol.u)
+        fresh_values = first.(fresh_sol.u)
+        @test maximum(abs, shared_values .- shared_sol.t) < 1.0e-8
+        @test maximum(abs, fresh_values .- fresh_sol.t) < 1.0e-8
+        @test shared_values ≈ fresh_values atol = 1.0e-8 rtol = 0.0
+    end
 end
 
 # https://github.com/SciML/BoundaryValueDiffEq.jl/issues/484
