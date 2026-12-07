@@ -31,12 +31,12 @@ run_tests(;
         return @time @safetestset "Manifolds Tests" include("misc/manifolds_tests.jl")
     end,
     groups = Dict(
-        # Wrappers: ODEInterface wrapper tests run in their own sub-environment
-        # (adds ODEInterface) and are excluded from "All".
+        # Fortran wrapper tests use their own environment and are excluded from "All".
         "Wrappers" => (;
             env = joinpath(@__DIR__, "wrappers"),
             body = function ()
-                return @time @safetestset "ODEInterface Wrapper Tests" include("wrappers/odeinterface_tests.jl")
+                @time @safetestset "Fortran Wrapper Tests" include("wrappers/odeinterface_tests.jl")
+                return @time @safetestset "COLSYS Boundary Tests" include("wrappers/colsys_boundary_tests.jl")
             end,
         ),
         # "Misc" is the named test_groups.toml group for the test/misc/ tests; it

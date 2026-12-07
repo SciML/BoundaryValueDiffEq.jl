@@ -227,3 +227,92 @@ function COLNEW(;
         max_num_subintervals, bc_func, dbc_func, zeta
     )
 end
+
+"""
+    COLSYS(; bvpclass = 1, collocationpts = 4, diagnostic_output = 1,
+        max_num_subintervals = 4000, bc_func = nothing, dbc_func = nothing,
+        zeta = nothing)
+    COLSYS(bvpclass::Int, collocationpts::Int, diagnostic_output::Int,
+        max_num_subintervals::Int, bc_func, dbc_func, zeta::AbstractVector)
+
+## Keyword Arguments:
+
+  - `bvpclass`: Boundary value problem classification, defaulting to nonlinear and regular:
+
+      + `0`: Linear boundary value problem.
+      + `1`: Nonlinear and regular.
+      + `2`: Nonlinear and "extra sensitive" (first relax factor is rstart and the
+        nonlinear iteration does not rely on past convergence).
+      + `3`: fail-early: return immediately upon: a) two successive non-convergences.
+        b) after obtaining an error estimate for the first time.
+
+  - `collocationpts`: Number of collocation points per subinterval, from 1 to 7.
+    The default is 4 for first-order systems.
+  - `diagnostic_output`: Diagnostic output for COLSYS, default as no printout, available
+    choices:
+
+      + `-1`: Full diagnostic printout.
+      + `0`: Selected printout.
+      + `1`: No printout.
+  - `max_num_subintervals`: Maximum number of subintervals, default 4000.
+  - `bc_func`: Boundary condition accord with BVPInterface.jl, only used for multi-points BVP.
+  - `dbc_func`: Jacobian of boundary condition accord with BVPInterface.jl, only used for multi-points BVP.
+  - `zeta`: Boundary condition times in ascending order for multipoint problems. Each
+    position corresponds to the same index in `bc_func` and `dbc_func`.
+
+Wraps the Fortran COLSYS solver, which uses B-spline collocation. This wrapper
+accepts first-order systems with vector-valued states and passes vectors to the callbacks.
+
+For multipoint problems, supply `bc_func`, `dbc_func`, and `zeta`. A callable
+initial guess takes `(p, t)`. Sampled initial guesses are interpolated linearly.
+A positive `dt` sets the initial native mesh spacing and is required when the
+initial guess provides no mesh. COLSYS can adapt the mesh during the solve.
+By default the solution saves the final native mesh. Supply `saveat` as a positive
+interval or sorted times to control the saved samples separately. `sol(t)` uses
+the native collocation polynomial for state values. Times are converted to finite
+`Float64` values for the native backend. Unsupported solve keywords, including
+`maxiters`, `abstol`, `dense`, `save_start`, and `save_end`, throw an error.
+Interpolation derivatives are not supported.
+
+!!! note
+
+    Only available if the `BVPInterface` package is loaded. `BVPInterface` and
+    its native solver libraries have solver-specific license terms separate from
+    BoundaryValueDiffEq; review that package's license information before use or
+    redistribution.
+"""
+struct COLSYS <: AbstractBoundaryValueDiffEqAlgorithm
+    bvpclass::Int
+    collocationpts::Int
+    diagnostic_output::Int
+    max_num_subintervals::Int
+    bc_func::Union{Function, Nothing}
+    dbc_func::Union{Function, Nothing}
+    zeta::Union{AbstractVector, Nothing}
+
+    function COLSYS(
+            bvpclass::Int, collocationpts::Int, diagnostic_output::Int,
+            max_num_subintervals::Int, bc_func::Union{Function, Nothing},
+            dbc_func::Union{Function, Nothing}, zeta::Union{AbstractVector, Nothing}
+        )
+        if Base.get_extension(@__MODULE__, :BoundaryValueDiffEqBVPInterfaceExt) === nothing
+            error("`COLSYS` requires `BVPInterface.jl` to be loaded")
+        end
+        return new(
+            bvpclass, collocationpts, diagnostic_output,
+            max_num_subintervals, bc_func, dbc_func, zeta
+        )
+    end
+end
+
+function COLSYS(;
+        bvpclass::Int = 1, collocationpts::Int = 4, diagnostic_output::Int = 1,
+        max_num_subintervals::Int = 4000, bc_func::Union{Function, Nothing} = nothing,
+        dbc_func::Union{Function, Nothing} = nothing,
+        zeta::Union{AbstractVector, Nothing} = nothing
+    )
+    return COLSYS(
+        bvpclass, collocationpts, diagnostic_output,
+        max_num_subintervals, bc_func, dbc_func, zeta
+    )
+end

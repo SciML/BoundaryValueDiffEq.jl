@@ -100,7 +100,30 @@ tspan = (-π / 2, π / 2)
     @test sol_bvpsol isa SciMLBase.ODESolution
 end
 
-@testset "COLNEW" begin
+@testset "ODEInterface activation and BVPSOL accuracy" begin
+    @test BVPM2() isa BVPM2
+    @test BVPSOL() isa BVPSOL
+    @test COLNEW() isa COLNEW
+
+    function rhs!(du, u, p, t)
+        du[1] = u[2]
+        du[2] = 0
+        return nothing
+    end
+    left!(resid, u, p) = (resid[1] = u[1] - 1)
+    right!(resid, u, p) = (resid[1] = u[1] - 3)
+    guess = [[1.0, 1.0], [2.0, 1.0], [3.0, 1.0]]
+    prob = TwoPointBVProblem(
+        rhs!, (left!, right!), guess, (0.0, 1.0); bcresid_prototype = (zeros(1), zeros(1))
+    )
+    sol = solve(prob, BVPSOL(; bvpclass = 0); dt = 0.5)
+    @test SciMLBase.successful_retcode(sol)
+    @test maximum(maximum(abs, sol(t) .- [1 + 2t, 2]) for t in 0.0:0.25:1.0) < 1.0e-6
+end
+
+using BVPInterface: BVPInterface
+
+@testset "COLNEW and COLSYS" begin
     using ODEInterface, RecursiveArrayTools
 
     function f!(du, u, p, t)
@@ -114,15 +137,18 @@ end
         resid_b[1] = u_b[1]
     end
 
-    fun = BVPFunction(f!, (bca!, bcb!), bcresid_prototype = (zeros(1), zeros(1)), twopoint = Val(true))
+    fun = BVPFunction(f!, (bca!, bcb!); bcresid_prototype = (zeros(1), zeros(1)), twopoint = Val(true))
     tspan = (0.0, 1.0)
 
     prob = TwoPointBVProblem(fun, [1.0, 0.0], tspan)
-    sol_colnew = solve(prob, COLNEW(), dt = 0.01)
+    sol_colnew = solve(prob, COLNEW(); dt = 0.01)
     @test SciMLBase.successful_retcode(sol_colnew)
+
+    sol_colsys = solve(prob, COLSYS(); dt = 0.01)
+    @test SciMLBase.successful_retcode(sol_colsys)
 end
 
-@testset "COLNEW for multi-points BVP" begin
+@testset "COLNEW and COLSYS for multi-points BVP" begin
     using ODEInterface, RecursiveArrayTools
 
     function f!(du, u, p, t)
@@ -166,6 +192,9 @@ end
     zeta = [0.0, pi / 4, pi / 2]
 
     prob = BVProblem(f!, fakebc!, [1.0, 1.0, 0.0], tspan)
-    sol_colnew = solve(prob, COLNEW(; bc_func = bc, dbc_func = dbc, zeta), dt = 0.01)
+    sol_colnew = solve(prob, COLNEW(; bc_func = bc, dbc_func = dbc, zeta); dt = 0.01)
     @test SciMLBase.successful_retcode(sol_colnew)
+
+    sol_colsys = solve(prob, COLSYS(; bc_func = bc, dbc_func = dbc, zeta); dt = 0.01)
+    @test SciMLBase.successful_retcode(sol_colsys)
 end

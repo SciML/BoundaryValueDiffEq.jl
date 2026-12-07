@@ -18,3 +18,11 @@ BVPM2
 BVPSOL
 COLNEW
 ```
+
+## COLSYS via BVPInterface.jl
+
+Load `BVPInterface` to use `COLSYS`.
+
+```@docs
+COLSYS
+```
