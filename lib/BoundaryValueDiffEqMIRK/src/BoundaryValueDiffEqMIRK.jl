@@ -22,7 +22,7 @@ using BoundaryValueDiffEqCore: BoundaryValueDiffEqCore,
     __build_solution, get_dense_ad,
     AbstractErrorControl, DefectControl, GlobalErrorControl,
     SequentialErrorControl, HybridErrorControl, HOErrorControl,
-    __use_both_error_control, __default_coloring_algorithm,
+    __use_both_error_control, __default_coloring_algorithm, __default_sparsity_detector,
     DiffCacheNeeded, NoDiffCacheNeeded, __split_kwargs,
     __concrete_kwargs, __FastShortcutNonlinearPolyalg,
     __construct_internal_problem, __internal_solve,
@@ -47,7 +47,8 @@ using Setfield: @set!
 using PreallocationTools: PreallocationTools, get_tmp, LazyBufferCache
 using PrecompileTools: @compile_workload, @setup_workload
 using Preferences: Preferences
-using SparseArrays: sparse
+using SparseArrays: SparseMatrixCSC, sparse
+using SparseConnectivityTracer: TracerLocalSparsityDetector, TracerSparsityDetector
 
 # The public API that BoundaryValueDiffEqMIRK reexports, so that
 # `using BoundaryValueDiffEqMIRK` on its own is enough to pick AD and execution

@@ -1,7 +1,7 @@
 name = "BoundaryValueDiffEqMIRK"
 uuid = "1a22d4ce-7765-49ea-b6f2-13c8438986a6"
 authors = ["Qingyu Qu <erikqqy123@gmail.com>"]
-version = "1.19.3"
+version = "1.19.4"
 
 [deps]
 ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
@@ -23,6 +23,7 @@ SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
 SciMLStructures = "53ae85a6-f571-4167-b2af-e1d143709226"
 Setfield = "efcf1570-3423-57d1-acb7-fd33fddbac46"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
+SparseConnectivityTracer = "9f842d2f-2579-4b1d-911e-f412cf18a3f5"
 
 [sources]
 BoundaryValueDiffEqCore = {path = "../BoundaryValueDiffEqCore"}
@@ -31,7 +32,7 @@ BoundaryValueDiffEqCore = {path = "../BoundaryValueDiffEqCore"}
 ADTypes = "1.14"
 ArrayInterface = "7.18"
 BandedMatrices = "1.7.5"
-BoundaryValueDiffEqCore = "2.8.4"
+BoundaryValueDiffEqCore = "2.8.6"
 ConcreteStructs = "0.2.3"
 DiffEqDevTools = "3"
 DifferentiationInterface = "0.7.15"
@@ -41,6 +42,7 @@ ForwardDiff = "1"
 KernelAbstractions = "0.9"
 LinearAlgebra = "1.10"
 LinearSolve = "4.2"
+Logging = "1.10"
 NonlinearSolveFirstOrder = "2"
 OptimizationIpopt = "1.4"
 OrdinaryDiffEqRosenbrock = "2"
@@ -55,6 +57,7 @@ SciMLStructures = "1.7.0"
 SciMLTesting = "2.4"
 Setfield = "1.1.1"
 SparseArrays = "1.10"
+SparseConnectivityTracer = "1.1.1"
 StaticArrays = "1.9.8"
 Test = "1.10"
 julia = "1.10"
@@ -62,6 +65,7 @@ julia = "1.10"
 [extras]
 DiffEqDevTools = "f3b72e0c-5b89-59e1-b016-84e28bfd966d"
 LinearSolve = "7ed4a6bd-45f5-4d41-b270-4a48e9bafcae"
+Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 NonlinearSolveFirstOrder = "5959db7a-ea39-4486-b5fe-2dd0bf03d60d"
 OptimizationIpopt = "43fad042-7963-4b32-ab19-e2a4f9a67124"
 OrdinaryDiffEqRosenbrock = "43230ef6-c299-4910-a778-202eb28ce4ce"
@@ -73,4 +77,4 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["DiffEqDevTools", "LinearSolve", "NonlinearSolveFirstOrder", "OptimizationIpopt", "OrdinaryDiffEqRosenbrock", "Random", "RecursiveArrayTools", "SafeTestsets", "SciMLTesting", "StaticArrays", "Test"]
+test = ["DiffEqDevTools", "LinearSolve", "Logging", "NonlinearSolveFirstOrder", "OptimizationIpopt", "OrdinaryDiffEqRosenbrock", "Random", "RecursiveArrayTools", "SafeTestsets", "SciMLTesting", "StaticArrays", "Test"]
