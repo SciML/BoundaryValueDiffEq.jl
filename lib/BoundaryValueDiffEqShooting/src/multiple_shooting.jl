@@ -110,19 +110,22 @@ function SciMLBase.__solve(
             trial_nodes, trial_u, recursive_flatten!(similar(trial_u), values)
         end
 
+        retry_alternate = i == 1 && initialization_failed
         accepted = if prob.problem_type isa TwoPointBVProblem
             __solve_nlproblem!(
                 prob.problem_type, alg, bcresid_prototype, next_u, next_nodes,
                 cur_nshoot, M, N, resida_len, residb_len, solve_internal_odes!, bc[1],
                 bc[2], prob, u0, ode_cache_loss_fn, ensemblealg, internal_ode_kwargs;
-                kwargs..., verbose_spec, nlsolve_kwargs, optimize_kwargs, restart_guess
+                kwargs..., verbose_spec, nlsolve_kwargs, optimize_kwargs, restart_guess,
+                retry_alternate
             )
         else
             __solve_nlproblem!(
                 prob.problem_type, alg, bcresid_prototype, next_u, next_nodes,
                 cur_nshoot, M, N, prod(resid_size), solve_internal_odes!, bc, prob,
                 f, u0_size, u0, ode_cache_loss_fn, ensemblealg, internal_ode_kwargs;
-                kwargs..., verbose_spec, nlsolve_kwargs, optimize_kwargs, restart_guess
+                kwargs..., verbose_spec, nlsolve_kwargs, optimize_kwargs, restart_guess,
+                retry_alternate
             )
         end
         if accepted
@@ -154,7 +157,7 @@ function __solve_nlproblem!(
         ::TwoPointBVProblem, alg::MultipleShooting, bcresid_prototype, u_at_nodes,
         nodes, cur_nshoot::Int, M::Int, N::Int, resida_len::Int, residb_len::Int,
         solve_internal_odes!::S, bca::B1, bcb::B2, prob, u0, ode_cache_loss_fn,
-        ensemblealg, internal_ode_kwargs; restart_guess, kwargs...
+        ensemblealg, internal_ode_kwargs; restart_guess, retry_alternate = false, kwargs...
     ) where {B1, B2, S}
     resid_prototype = vcat(bcresid_prototype[1], similar(u_at_nodes, cur_nshoot * N), bcresid_prototype[2])
 
@@ -166,9 +169,10 @@ function __solve_nlproblem!(
         du, u, p, cur_nshoot, nodes, prob, solve_internal_odes!,
         resida_len, residb_len, N, bca, bcb, ode_cache_loss_fn
     )
-    __select_shooting_restart!(
+    selected, alternate = __select_shooting_restart!(
         prob, alg, loss_fn, resid_prototype, u_at_nodes, M, nodes, restart_guess, internal_ode_kwargs
-    ) || return false
+    )
+    selected || return false
 
     diffmode = if alg.jac_alg.diffmode isa AutoSparse
         sparse_jacobian_prototype = __generate_sparse_jacobian_prototype(
@@ -183,39 +187,43 @@ function __solve_nlproblem!(
         alg.jac_alg.diffmode
     end
 
-    resid_prototype_cached = similar(resid_prototype)
-    jac_cache = DI.prepare_jacobian(
-        nothing, resid_prototype_cached, diffmode, u_at_nodes; strict = Val(false)
-    )
+    function solve_from_seed!(seed_u)
+        resid_prototype_cached = similar(resid_prototype)
+        jac_cache = DI.prepare_jacobian(
+            nothing, resid_prototype_cached, diffmode, seed_u; strict = Val(false)
+        )
 
-    ode_cache_jac_fn = __multiple_shooting_init_jacobian_odecache(
-        ensemblealg, prob, jac_cache, diffmode, alg.ode_alg,
-        cur_nshoot, u0; internal_ode_kwargs...
-    )
+        ode_cache_jac_fn = __multiple_shooting_init_jacobian_odecache(
+            ensemblealg, prob, jac_cache, diffmode, alg.ode_alg,
+            cur_nshoot, u0; internal_ode_kwargs...
+        )
 
-    loss_fnₚ = @closure (
-        du,
-        u,
-    ) -> __multiple_shooting_2point_loss!(
-        du, u, prob.p, cur_nshoot, nodes, prob, solve_internal_odes!,
-        resida_len, residb_len, N, bca, bcb, ode_cache_jac_fn
-    )
-    jac_prototype = DI.jacobian(loss_fnₚ, resid_prototype, jac_cache, diffmode, u_at_nodes)
+        loss_fnₚ = @closure (
+            du,
+            u,
+        ) -> __multiple_shooting_2point_loss!(
+            du, u, prob.p, cur_nshoot, nodes, prob, solve_internal_odes!,
+            resida_len, residb_len, N, bca, bcb, ode_cache_jac_fn
+        )
+        jac_prototype = DI.jacobian(loss_fnₚ, similar(resid_prototype), jac_cache, diffmode, seed_u)
 
-    jac_fn = @closure (
-        J,
-        u,
-        p,
-    ) -> __multiple_shooting_2point_jacobian!(
-        J, u, p, jac_cache, loss_fnₚ, diffmode, resid_prototype_cached, alg
-    )
+        jac_fn = @closure (
+            J,
+            u,
+            p,
+        ) -> __multiple_shooting_2point_jacobian!(
+            J, u, p, jac_cache, loss_fnₚ, diffmode, resid_prototype_cached, alg
+        )
 
-    nlprob = __construct_internal_problem(
-        prob, prob.problem_type, alg, loss_fn, jac_fn, jac_prototype,
-        resid_prototype, copy(u_at_nodes), prob.p, M, length(nodes), nothing, nothing
-    )
+        nlprob = __construct_internal_problem(
+            prob, prob.problem_type, alg, loss_fn, jac_fn, jac_prototype,
+            copy(resid_prototype), copy(seed_u), prob.p, M, length(nodes), nothing, nothing
+        )
 
-    __update_shooting_nodes!(u_at_nodes, nlprob, alg; kwargs...)
+        return __update_shooting_nodes!(seed_u, nlprob, alg; kwargs...), nlprob
+    end
+
+    __solve_with_shooting_alternate!(solve_from_seed!, u_at_nodes, retry_alternate, alternate)
     return true
 end
 
@@ -223,14 +231,9 @@ function __solve_nlproblem!(
         ::StandardBVProblem, alg::MultipleShooting, bcresid_prototype,
         u_at_nodes, nodes, cur_nshoot::Int, M::Int, N::Int, resid_len::Int,
         solve_internal_odes!::S, bc::BC, prob, f::F, u0_size, u0, ode_cache_loss_fn,
-        ensemblealg, internal_ode_kwargs; restart_guess, kwargs...
+        ensemblealg, internal_ode_kwargs; restart_guess, retry_alternate = false, kwargs...
     ) where {BC, F, S}
     resid_prototype = vcat(bcresid_prototype, similar(u_at_nodes, cur_nshoot * N))
-
-    __resid_nodes = resid_prototype[(end - cur_nshoot * N + 1):end]
-    resid_nodes = __maybe_allocate_diffcache(
-        __resid_nodes, pickchunksize((cur_nshoot + 1) * N), alg.jac_alg.bc_diffmode
-    )
 
     loss_fn = @closure (
         du,
@@ -240,9 +243,10 @@ function __solve_nlproblem!(
         du, u, p, cur_nshoot, nodes, prob, solve_internal_odes!, resid_len,
         N, f, bc, u0_size, prob.tspan, alg.ode_alg, u0, ode_cache_loss_fn
     )
-    __select_shooting_restart!(
+    selected, alternate = __select_shooting_restart!(
         prob, alg, loss_fn, resid_prototype, u_at_nodes, M, nodes, restart_guess, internal_ode_kwargs
-    ) || return false
+    )
+    selected || return false
 
     # ODE Part
     nonbc_diffmode = if alg.jac_alg.nonbc_diffmode isa AutoSparse
@@ -257,14 +261,6 @@ function __solve_nlproblem!(
     else
         alg.jac_alg.nonbc_diffmode
     end
-    ode_jac_cache = DI.prepare_jacobian(
-        nothing, similar(u_at_nodes, cur_nshoot * N),
-        nonbc_diffmode, u_at_nodes; strict = Val(false)
-    )
-    ode_cache_ode_jac_fn = __multiple_shooting_init_jacobian_odecache(
-        ensemblealg, prob, ode_jac_cache, nonbc_diffmode,
-        alg.ode_alg, cur_nshoot, u0; internal_ode_kwargs...
-    )
 
     # BC Part
     (; bc_diffmode) = alg.jac_alg
@@ -273,64 +269,112 @@ function __solve_nlproblem!(
     else
         bc_diffmode
     end
-    bc_jac_cache = DI.prepare_jacobian(
-        nothing, similar(bcresid_prototype), bc_diffmode, u_at_nodes; strict = Val(false)
-    )
-    ode_cache_bc_jac_fn = __multiple_shooting_init_jacobian_odecache(
-        ensemblealg, prob, bc_jac_cache, bc_diffmode,
-        alg.ode_alg, cur_nshoot, u0; internal_ode_kwargs...
-    )
 
-    # Define the functions now
-    ode_fn = @closure (
-        du,
-        u,
-    ) -> solve_internal_odes!(du, u, prob.p, cur_nshoot, nodes, ode_cache_ode_jac_fn)
-    bc_fn = @closure (
-        du,
-        u,
-    ) -> __multiple_shooting_mpoint_loss_bc!(
-        du, u, prob.p, cur_nshoot, nodes, prob, solve_internal_odes!, N,
-        f, bc, u0_size, prob.tspan, alg.ode_alg, u0, ode_cache_bc_jac_fn
-    )
+    function solve_from_seed!(seed_u)
+        __resid_nodes = similar(seed_u, cur_nshoot * N)
+        resid_nodes = __maybe_allocate_diffcache(
+            __resid_nodes, pickchunksize((cur_nshoot + 1) * N), alg.jac_alg.bc_diffmode
+        )
 
-    jac_prototype_ode = DI.jacobian(
-        ode_fn, similar(u_at_nodes, cur_nshoot * N),
-        ode_jac_cache, nonbc_diffmode, u_at_nodes
-    )
-    jac_prototype_bc = DI.jacobian(
-        bc_fn, similar(bcresid_prototype), bc_jac_cache, bc_diffmode, u_at_nodes
-    )
-    jac_prototype = vcat(sparse(jac_prototype_ode), jac_prototype_bc)
+        ode_jac_cache = DI.prepare_jacobian(
+            nothing, similar(seed_u, cur_nshoot * N),
+            nonbc_diffmode, seed_u; strict = Val(false)
+        )
+        ode_cache_ode_jac_fn = __multiple_shooting_init_jacobian_odecache(
+            ensemblealg, prob, ode_jac_cache, nonbc_diffmode,
+            alg.ode_alg, cur_nshoot, u0; internal_ode_kwargs...
+        )
 
-    jac_fn = @closure (
-        J,
-        u,
-        p,
-    ) -> __multiple_shooting_mpoint_jacobian!(
-        J, u, p, similar(bcresid_prototype), resid_nodes, ode_jac_cache, bc_jac_cache,
-        ode_fn, bc_fn, nonbc_diffmode, bc_diffmode, N, M, __cache_trait(alg.jac_alg)
-    )
+        bc_jac_cache = DI.prepare_jacobian(
+            nothing, similar(bcresid_prototype), bc_diffmode, seed_u; strict = Val(false)
+        )
+        ode_cache_bc_jac_fn = __multiple_shooting_init_jacobian_odecache(
+            ensemblealg, prob, bc_jac_cache, bc_diffmode,
+            alg.ode_alg, cur_nshoot, u0; internal_ode_kwargs...
+        )
 
-    nlprob = __construct_internal_problem(
-        prob, prob.problem_type, alg, loss_fn, jac_fn, jac_prototype,
-        resid_prototype, copy(u_at_nodes), prob.p, M, length(nodes), nothing, nothing
-    )
+        # Define the functions now
+        ode_fn = @closure (
+            du,
+            u,
+        ) -> solve_internal_odes!(du, u, prob.p, cur_nshoot, nodes, ode_cache_ode_jac_fn)
+        bc_fn = @closure (
+            du,
+            u,
+        ) -> __multiple_shooting_mpoint_loss_bc!(
+            du, u, prob.p, cur_nshoot, nodes, prob, solve_internal_odes!, N,
+            f, bc, u0_size, prob.tspan, alg.ode_alg, u0, ode_cache_bc_jac_fn
+        )
 
-    __update_shooting_nodes!(u_at_nodes, nlprob, alg; kwargs...)
+        jac_prototype_ode = DI.jacobian(
+            ode_fn, similar(seed_u, cur_nshoot * N),
+            ode_jac_cache, nonbc_diffmode, seed_u
+        )
+        jac_prototype_bc = DI.jacobian(
+            bc_fn, similar(bcresid_prototype), bc_jac_cache, bc_diffmode, seed_u
+        )
+        jac_prototype = vcat(sparse(jac_prototype_ode), jac_prototype_bc)
+
+        jac_fn = @closure (
+            J,
+            u,
+            p,
+        ) -> __multiple_shooting_mpoint_jacobian!(
+            J, u, p, similar(bcresid_prototype), resid_nodes, ode_jac_cache, bc_jac_cache,
+            ode_fn, bc_fn, nonbc_diffmode, bc_diffmode, N, M, __cache_trait(alg.jac_alg)
+        )
+
+        nlprob = __construct_internal_problem(
+            prob, prob.problem_type, alg, loss_fn, jac_fn, jac_prototype,
+            copy(resid_prototype), copy(seed_u), prob.p, M, length(nodes), nothing, nothing
+        )
+
+        return __update_shooting_nodes!(seed_u, nlprob, alg; kwargs...), nlprob
+    end
+
+    __solve_with_shooting_alternate!(solve_from_seed!, u_at_nodes, retry_alternate, alternate)
     return true
+end
+
+function __solve_with_shooting_alternate!(solve_from_seed!, u_at_nodes, retry_alternate, alternate)
+    succeeded, _ = solve_from_seed!(u_at_nodes)
+    if !succeeded && retry_alternate && alternate !== nothing
+        alt_u = copy(alternate)
+        alt_succeeded, nlprob_alt = solve_from_seed!(alt_u)
+        if alt_succeeded
+            copyto!(u_at_nodes, alt_u)
+        else
+            best = __best_restart_iterate(nlprob_alt, alt_u, u_at_nodes)
+            copyto!(u_at_nodes, best)
+        end
+    end
+    return nothing
 end
 
 function __select_shooting_restart!(prob, alg, loss, resid, u_at_nodes, M, nodes, fallback, ode_kwargs)
     # A callback can terminate an interval before its continuity residual is defined.
-    fallback === nothing && get(ode_kwargs, :callback, nothing) === nothing && return true
+    fallback === nothing && get(ode_kwargs, :callback, nothing) === nothing && return true, nothing
     jac_prototype = spzeros(eltype(u_at_nodes), length(resid), length(u_at_nodes))
     probe = __construct_internal_problem(
         prob, prob.problem_type, alg, loss, nothing, jac_prototype,
         resid, u_at_nodes, prob.p, M, length(nodes), nothing, nothing
     )
-    fallback === nothing && return isfinite(__restart_residual_norm(probe, u_at_nodes))
-    return __select_restart_guess!(probe, fallback)
+    if fallback === nothing
+        return isfinite(__restart_residual_norm(probe, u_at_nodes)), nothing
+    end
+    fallback_norm = __restart_residual_norm(probe, fallback)
+    current_norm = __restart_residual_norm(probe, u_at_nodes)
+    if isfinite(fallback_norm) && (!isfinite(current_norm) || fallback_norm < current_norm)
+        alternate = isfinite(current_norm) && u_at_nodes != fallback ? copy(u_at_nodes) : nothing
+        copyto!(u_at_nodes, fallback)
+        __restart_residual_norm(probe, u_at_nodes)
+        return true, alternate
+    end
+    if isfinite(current_norm)
+        alternate = isfinite(fallback_norm) && fallback != u_at_nodes ? copy(fallback) : nothing
+        return true, alternate
+    end
+    return false, nothing
 end
 
 function __update_shooting_nodes!(
@@ -340,12 +384,13 @@ function __update_shooting_nodes!(
     concrete_kw = __concrete_kwargs(alg.nlsolve, alg.optimize, nlsolve_kwargs, optimize_kwargs, verbose_spec)
     sol = __internal_solve(nlprob, nlsolve_alg; concrete_kw..., kwargs...)
     resid = hasproperty(sol, :resid) ? sol.resid : nothing
-    if all(isfinite, sol.u) && (resid === nothing || all(isfinite, resid))
+    finite_result = all(isfinite, sol.u) && (resid === nothing || all(isfinite, resid))
+    if finite_result
         best = SciMLBase.successful_retcode(sol) ? sol.u :
             __best_restart_iterate(nlprob, u_at_nodes, sol.u)
         copyto!(u_at_nodes, best)
     end
-    return nothing
+    return finite_result && SciMLBase.successful_retcode(sol)
 end
 
 function __multiple_shooting_init_odecache(
