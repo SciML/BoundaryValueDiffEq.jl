@@ -124,7 +124,8 @@ function SciMLBase.__init(
     end
 
     if prob.f.bcjac === nothing
-        bcjac = prob.problem_type isa StandardBVProblem ? nothing : construct_bc_jac(prob)
+        bcjac = prob.problem_type isa StandardBVProblem ? nothing :
+            construct_bc_jac(prob, bcresid_prototype, prob.problem_type)
     else
         bcjac = prob.f.bcjac
     end

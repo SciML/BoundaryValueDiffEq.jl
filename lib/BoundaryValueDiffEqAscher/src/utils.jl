@@ -180,10 +180,6 @@ end
     return nothing
 end
 
-@inline function construct_bc_jac(prob::BVProblem)
-    bcresid_prototype, _ = __get_bcresid_prototype(prob, prob.u0)
-    return construct_bc_jac(prob, bcresid_prototype, prob.problem_type)
-end
 @inline function construct_bc_jac(prob::BVProblem, bcresid_prototype, pt::TwoPointBVProblem)
     return if isinplace(prob)
         bcjac = (df, u, p) -> begin
