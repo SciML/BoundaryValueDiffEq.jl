@@ -1,23 +1,40 @@
-function build_almost_block_diagonals(
-        zeta::Vector{T}, ncomp::I, mesh, ::Type{T}) where {T, I}
-    lside = 0
+function build_almost_block_diagonals(nleft::Integer, ncomp::Integer, mesh, ::Type{T}) where {T}
     ncol = 2 * ncomp
     n = length(mesh) - 1
     # build integs (describing block structure of matrix)
-    rows = Vector{I}(undef, n)
+    rows = fill(ncomp + nleft, n)
     cols = repeat([ncol], n)
     lasts = repeat([ncomp], n)
-    let lside = 0
-        for i in 1:(n - 1)
-            lside = first(findall(x::Float64 -> x > mesh[i], zeta)) - 1
-            rows[i] = ncomp + lside
-        end
-    end
     lasts[end] = ncol
     rows[end] = ncol
-    g = IntermediateAlmostBlockDiagonal([zeros(rows[i], cols[i]) for i in 1:n], lasts)
+    g = IntermediateAlmostBlockDiagonal([zeros(T, rows[i], cols[i]) for i in 1:n], lasts)
     return g
 end
+
+function __ascher_linear_interp_state(us, ts, t)
+    j = searchsortedlast(ts, t)
+    j == 0 && return vec(first(us))
+    (j == length(ts) || t == ts[j]) && return vec(us[j])
+    θ = (t - ts[j]) / (ts[j + 1] - ts[j])
+    left, right = vec(us[j]), vec(us[j + 1])
+    return left .+ θ .* (right .- left)
+end
+
+"""
+    __ascher_guess_evaluator(u0, mesh, p)
+
+Return a function that samples the initial state at mesh nodes and collocation points.
+Ascher uses the time points of a timestamped guess as its mesh. Untimed discrete
+samples are uniformly spaced over the mesh span, and discrete values between
+samples are linearly interpolated. A single state supplies a constant guess.
+"""
+function __ascher_guess_evaluator(u0, mesh, p)
+    us = __initial_guess_on_mesh(u0, (first(mesh),), p).u
+    length(us) == 1 && return _ -> vec(only(us))
+    ts = hasproperty(u0, :t) ? mesh : range(first(mesh), last(mesh); length = length(us))
+    return t -> __ascher_linear_interp_state(us, ts, t)
+end
+__ascher_guess_evaluator(f::Function, mesh, p) = t -> vec(__initial_guess(f, p, t))
 
 # Custom pivot LU factorization and substitution for simple usage and
 # customized array types
@@ -53,11 +70,12 @@ function __factorize!(a::Matrix{T}, ipvt::Vector) where {T}
             end
         end
     end
-    ipvt[n] = n
+    return ipvt[n] = n
 end
 
-function __substitute!(
-        a::Matrix{T1}, ipvt::Vector{I}, vb::Vector{Vector{T2}}) where {T1, T2, I}
+function __substitute!(a::Matrix{T1}, ipvt::Vector{I}, vb::Vector{Vector{T2}}) where {
+        T1, T2, I,
+    }
     n = size(a, 1)
     b = reduce(vcat, vb)
     if n - 1 >= 1
@@ -75,10 +93,11 @@ function __substitute!(
         b[k] = b[k] / a[k, k]
         @views __muladd!(-b[k], a[1:(k - 1), k], b[1:(k - 1)])
     end
-    recursive_unflatten!(vb, b)
+    return recursive_unflatten!(vb, b)
 end
-function __substitute!(
-        a::Matrix{T1}, ipvt::Vector{I}, b::AbstractVector{T2}) where {T1, T2 <: Real, I}
+function __substitute!(a::Matrix{T1}, ipvt::Vector{I}, b::AbstractVector{T2}) where {
+        T1, T2 <: Real, I,
+    }
     n = size(a, 1)
     if n - 1 >= 1
         for k in 1:(n - 1)
@@ -95,10 +114,11 @@ function __substitute!(
         b[k] = b[k] / a[k, k]
         @views __muladd!(-b[k], a[1:(k - 1), k], b[1:(k - 1)])
     end
+    return
 end
 
 @inline function __muladd!(a, x, y)
-    y .= muladd.(a, x, y)
+    return y .= muladd.(a, x, y)
 end
 
 @views function recursive_flatten!(y::Vector, x::Vector{Vector{Vector{T}}}) where {T}
@@ -112,7 +132,7 @@ end
     return nothing
 end
 
-@views function recursive_flatten!(y::Vector, x::Vector{Vector{T}}) where {T}
+@views function recursive_flatten!(y::AbstractArray, x::Vector{Vector{T}}) where {T}
     i = 0
     for xᵢ in x
         copyto!(y[(i + 1):(i + length(xᵢ))], xᵢ)
@@ -121,8 +141,10 @@ end
     return nothing
 end
 
-@views function recursive_flatten!(
-        y::Vector, x::Vector{Vector{T}}) where {T <: ForwardDiff.Dual}
+@views function recursive_flatten!(y::Vector, x::Vector{Vector{T}}) where {
+        T <:
+        ForwardDiff.Dual,
+    }
     i = 0
     for xᵢ in x
         copyto!(y[(i + 1):(i + length(xᵢ))], xᵢ)
@@ -158,31 +180,8 @@ end
     return nothing
 end
 
-@inline function construct_bc_jac(prob::BVProblem)
-    return construct_bc_jac(prob, __get_bcresid_prototype(prob, prob.u0), prob.problem_type)
-end
-@inline function construct_bc_jac(prob::BVProblem, _, pt::StandardBVProblem)
-    if isinplace(prob)
-        bcjac = (df, u, p, t) -> begin
-            _du = similar(u)
-            prob.f.bc(_du, u, p, t)
-            _f = @closure (du, u) -> prob.f.bc(du, u, p, t)
-            ForwardDiff.jacobian!(df, _f, _du, u)
-            return
-        end
-    else
-        bcjac = (df, u, p, t) -> begin
-            _du = prob.f.bc(u, p, t)
-            _f = @closure (du, u) -> (du .= prob.f.bc(u, p, t))
-            ForwardDiff.jacobian!(df, _f, _du, u)
-            return
-        end
-    end
-    return bcjac
-end
-
 @inline function construct_bc_jac(prob::BVProblem, bcresid_prototype, pt::TwoPointBVProblem)
-    if isinplace(prob)
+    return if isinplace(prob)
         bcjac = (df, u, p) -> begin
             _du = similar(u)
             La = length(first(bcresid_prototype))
@@ -190,7 +189,7 @@ end
             @views last(prob.f.bc)(_du[(La + 1):end], u, p)
             _f = function (du, u)
                 @views first(prob.f.bc)(du[1:La], u, p)
-                @views last(prob.f.bc)(du[(La + 1):end], u, p)
+                return @views last(prob.f.bc)(du[(La + 1):end], u, p)
             end
             ForwardDiff.jacobian!(df, _f, _du, u)
             return
@@ -203,7 +202,7 @@ end
             _f = function (du, u)
                 dua = first(prob.f.bc)(u, p)
                 dub = last(prob.f.bc)(u, p)
-                du .= vcat(dua, dub)
+                return du .= vcat(dua, dub)
             end
             ForwardDiff.jacobian!(df, _f, vcat(_dua, _dub), u)
             return
