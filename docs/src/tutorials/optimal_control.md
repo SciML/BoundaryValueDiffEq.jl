@@ -235,6 +235,14 @@ savefig("rocket_launch.png"); nothing # hide
 
 Similar optimal control problem solving can also be deployed in JuMP.jl and InfiniteOpt.jl.
 
+### Adaptive mesh refinement
+
+With `adaptive = true`, the MIRK solvers refine the mesh and solve the optimization problem
+again until the defect of the state equations is below `abstol`. The control variables are
+piecewise linear on the mesh. The defect measures how well the states satisfy the dynamics
+for that control; it does not estimate how far the control is from the optimal one. Only
+`DefectControl` (the default) is currently supported together with `optimize`.
+
 ## Cart-Pole Optimal Control
 
 The dynamic equation of the motion of cart-pole swing-up problem are given by:
