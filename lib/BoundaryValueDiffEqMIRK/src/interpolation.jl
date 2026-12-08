@@ -14,6 +14,14 @@ __has_control_variables(cache::MIRKCache, length_z) = !isnothing(cache.f_prototy
 __state_variable_count(cache::MIRKCache, length_z) = __has_control_variables(cache, length_z) ?
     length(cache.f_prototype) : length_z
 
+# Controls have no ODE, so they are piecewise linear on the mesh. Fill the control entries
+# of `z` at relative position `τ` of a subinterval; a no-op without control variables.
+@views function __interpolate_controls!(z, cache::MIRKCache, uₗ, uᵣ, τ)
+    ctrl = (__state_variable_count(cache, length(z)) + 1):length(z)
+    z[ctrl] .= (1 - τ) .* uₗ[ctrl] .+ τ .* uᵣ[ctrl]
+    return z
+end
+
 function (id::MIRKInterpolation)(tvals, idxs, deriv, p, continuity::Symbol = :left)
     return interpolation(tvals, id, idxs, deriv, p, continuity)
 end
@@ -304,16 +312,18 @@ Here, the `ki_interp`` is the stages in one subinterval.
     ) where {iip, T, use_both}
     (; x_star, s_star, c_star, v_star) = cache.ITU
     (; k_interp, k_discrete, f, stage, new_stages, y, p, mesh, mesh_dt) = cache
+    nx = __state_variable_count(cache, cache.M)
     for r in 1:(s_star - stage)
         idx₁ = ((1:stage) .- 1) .* (s_star - stage) .+ r
         idx₂ = ((1:(r - 1)) .+ stage .- 1) .* (s_star - stage) .+ r
         for j in eachindex(k_discrete)
-            __maybe_matmul!(new_stages.u[j], k_discrete[j].du[:, 1:stage], x_star[idx₁])
+            __maybe_matmul!(new_stages.u[j][1:nx], k_discrete[j].du[1:nx, 1:stage], x_star[idx₁])
         end
         if r > 1
             for j in eachindex(k_interp.u)
                 __maybe_matmul!(
-                    new_stages.u[j], k_interp.u[j][:, 1:(r - 1)], x_star[idx₂], T(1), T(1)
+                    new_stages.u[j][1:nx], k_interp.u[j][1:nx, 1:(r - 1)], x_star[idx₂],
+                    T(1), T(1)
                 )
             end
         end
@@ -321,6 +331,7 @@ Here, the `ki_interp`` is the stages in one subinterval.
             new_stages.u[i] .= new_stages.u[i] .* mesh_dt[i] .+
                 (1 - v_star[r]) .* vec(y[i].du) .+
                 v_star[r] .* vec(y[i + 1].du)
+            __interpolate_controls!(new_stages.u[i], cache, y[i].du, y[i + 1].du, c_star[r])
             if iip
                 f(k_interp.u[i][:, r], new_stages.u[i], p, mesh[i] + c_star[r] * mesh_dt[i])
             else
@@ -341,22 +352,25 @@ end
     ) where {iip, T, use_both}
     (; x_star, s_star, c_star, v_star) = cache.ITU
     (; k_interp, k_discrete, f, stage, new_stages, y, p, mesh, mesh_dt) = cache
+    nx = __state_variable_count(cache, cache.M)
     for r in 1:(s_star - stage)
         idx₁ = ((1:stage) .- 1) .* (s_star - stage) .+ r
         idx₂ = ((1:(r - 1)) .+ stage .- 1) .* (s_star - stage) .+ r
         for j in eachindex(k_discrete)
-            __maybe_matmul!(new_stages.u[j], k_discrete[j][:, 1:stage], x_star[idx₁])
+            __maybe_matmul!(new_stages.u[j][1:nx], k_discrete[j][1:nx, 1:stage], x_star[idx₁])
         end
         if r > 1
             for j in eachindex(k_interp.u)
                 __maybe_matmul!(
-                    new_stages.u[j], k_interp.u[j][:, 1:(r - 1)], x_star[idx₂], T(1), T(1)
+                    new_stages.u[j][1:nx], k_interp.u[j][1:nx, 1:(r - 1)], x_star[idx₂],
+                    T(1), T(1)
                 )
             end
         end
         for i in eachindex(new_stages.u)
             new_stages.u[i] .= new_stages.u[i] .* mesh_dt[i] .+
                 (1 - v_star[r]) .* vec(y[i]) .+ v_star[r] .* vec(y[i + 1])
+            __interpolate_controls!(new_stages.u[i], cache, y[i], y[i + 1], c_star[r])
             if iip
                 f(k_interp.u[i][:, r], new_stages.u[i], p, mesh[i] + c_star[r] * mesh_dt[i])
             else
