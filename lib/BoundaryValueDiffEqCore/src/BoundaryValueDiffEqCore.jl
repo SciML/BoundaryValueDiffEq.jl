@@ -28,7 +28,7 @@ using SciMLLogging: SciMLLogging, Silent,
     None, Minimal, Standard, Detailed, All
 using SciMLPublic: @public
 using Setfield: @set!
-using SparseArrays: sparse
+using SparseArrays: sparse, spzeros
 using SparseConnectivityTracer: SparseConnectivityTracer, TracerLocalSparsityDetector
 using SparseMatrixColorings: GreedyColoringAlgorithm
 using SciMLStructures: SciMLStructures
@@ -46,6 +46,7 @@ include("types.jl")
 include("solution_utils.jl")
 include("utils.jl")
 include("internal_problems.jl")
+include("restart.jl")
 include("algorithms.jl")
 include("abstract_types.jl")
 include("alg_utils.jl")
@@ -102,7 +103,8 @@ export BVPVerbosity, _process_verbose_param, DEFAULT_VERBOSE
     __extract_mesh, __extract_problem_details, __extract_u0,
     __flatten_initial_guess, __get_bcresid_prototype, __get_non_sparse_ad,
     __has_initial_guess, __initial_guess, __initial_guess_length,
-    __initial_guess_on_mesh, __internal_nlsolve_problem,
+    __initial_guess_on_mesh, __best_restart_iterate, __interpolate_restart_guess, __make_restart_seed, __restart_residual_norm, __retain_restart_solution, __sample_restart_seed, __select_collocation_restart!, __select_restart_guess!,
+    __internal_nlsolve_problem,
     __internal_optimization_problem, __internal_solve,
     __materialize_jacobian_algorithm, __maybe_allocate_diffcache, __maybe_matmul!,
     __needs_diffcache, __resize!, __restructure_sol, __split_kwargs,

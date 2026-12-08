@@ -779,7 +779,7 @@ end
         sol_coarse = solve(prob, alg; dt = 0.25, abstol = 1.0e-10, adaptive = false)
         cache = init(prob, alg; dt = 0.25, abstol = 1.0e-10)
         (_, _, controller, _), _ = __split_kwargs(; cache.kwargs...)
-        BoundaryValueDiffEqMIRK.__perform_mirk_iteration(cache, 1.0e-10, true, controller)
+        BoundaryValueDiffEqMIRK.__perform_mirk_iteration(cache, 1.0e-10, true, controller, nothing)
         @test length(cache.mesh) != length(sol_coarse.t)
         for (i, t) in enumerate(cache.mesh)
             @test cache.y₀.u[i] ≈ sol_coarse(t) atol = 1.0e-12

@@ -14,7 +14,8 @@ using BoundaryValueDiffEqCore: BoundaryValueDiffEqCore,
     __get_bcresid_prototype, __split_kwargs, __concrete_kwargs,
     __default_sparse_ad, __default_coloring_algorithm,
     __construct_internal_problem,
-    __initial_guess, __initial_guess_on_mesh, __internal_solve
+    __initial_guess, __initial_guess_on_mesh, __internal_solve, __restart_residual_norm,
+    __best_restart_iterate
 
 using ConcreteStructs: @concrete
 using DifferentiationInterface: DifferentiationInterface, Constant
@@ -42,7 +43,7 @@ using BoundaryValueDiffEqCore: BVPVerbosity, DefectControl, GaussNewton, HOError
 using SciMLBase: BVPFunction, init, remake, solve!, successful_retcode
 
 using Setfield: @set!
-using SparseArrays: SparseMatrixCSC, sparse, nzrange, nonzeros
+using SparseArrays: SparseMatrixCSC, sparse, spzeros, nzrange, nonzeros
 
 const DI = DifferentiationInterface
 

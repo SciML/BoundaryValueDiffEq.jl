@@ -18,7 +18,7 @@ using BoundaryValueDiffEqCore: BoundaryValueDiffEqCore,
     safe_similar, __vec, __vec_f, __vec_f!, __vec_bc, __vec_bc!,
     recursive_flatten_twopoint!,
     __extract_mesh,
-    __initial_guess_on_mesh,
+    __initial_guess_on_mesh, __best_restart_iterate, __interpolate_restart_guess, __make_restart_seed, __restart_residual_norm, __retain_restart_solution, __sample_restart_seed, __select_collocation_restart!,
     __build_solution, get_dense_ad,
     AbstractErrorControl, DefectControl, GlobalErrorControl,
     SequentialErrorControl, HybridErrorControl, HOErrorControl,
@@ -38,11 +38,10 @@ using FastClosures: @closure
 using ForwardDiff: ForwardDiff, pickchunksize
 using KernelAbstractions: Backend, CPU, @index, @kernel, synchronize
 using LinearAlgebra: LinearAlgebra
-using RecursiveArrayTools: AbstractVectorOfArray, DiffEqArray, VectorOfArray, recursivecopy,
-    recursivefill!
+using RecursiveArrayTools: AbstractVectorOfArray, DiffEqArray, VectorOfArray, recursivecopy
 using SciMLBase: SciMLBase, AbstractDiffEqInterpolation, BVPFunction, BVProblem,
     NonlinearProblem, ReturnCode, StandardBVProblem, TwoPointBVProblem,
-    __solve, isinplace, remake, solve
+    isinplace, remake, solve
 using Setfield: @set!
 using PreallocationTools: PreallocationTools, get_tmp, LazyBufferCache
 using PrecompileTools: @compile_workload, @setup_workload

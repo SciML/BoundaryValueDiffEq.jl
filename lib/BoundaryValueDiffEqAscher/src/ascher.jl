@@ -69,17 +69,9 @@ function SciMLBase.__init(
     TU = constructAscher(alg, T)
 
     zval = Vector{T}(undef, ncomp)
-    yval = Vector{T}(undef, ny)
     collocation_cache = [__ascher_collocation_scratch(T, ncomp, ny) for _ in 1:n]
     guess = __ascher_guess_evaluator(prob.u0, mesh, p)
-    lz = [similar(zval) for _ in mesh]
-    ly = [similar(yval) for _ in mesh]
-    for i in eachindex(mesh)
-        u = guess(mesh[i])
-        @views lz[i] .= u[1:ncomp]
-        @views ly[i] .= u[(ncomp + 1):ncy]
-    end
-    dmz = __ascher_initial_stages(guess, mesh, mesh_dt, lz, ncomp, ncy, TU)
+    lz, ly, dmz = __ascher_guess_on_mesh(guess, mesh, mesh_dt, ncomp, ny, TU)
     dmv = [[zeros(T, ncy) for _ in 1:k] for _ in 1:n]
     delz = [similar(zval) for _ in 1:(n + 1)]
     deldmz = [[zeros(T, ncy) for _ in 1:k] for _ in 1:n]
@@ -152,6 +144,19 @@ function SciMLBase.__init(
     return cache
 end
 
+function __ascher_guess_on_mesh(guess, mesh, mesh_dt, ncomp, ny, TU)
+    T = eltype(TU.acol)
+    z = [Vector{T}(undef, ncomp) for _ in mesh]
+    y = [Vector{T}(undef, ny) for _ in mesh]
+    for i in eachindex(mesh)
+        u = guess(mesh[i])
+        @views z[i] .= u[1:ncomp]
+        @views y[i] .= u[(ncomp + 1):(ncomp + ny)]
+    end
+    dmz = __ascher_initial_stages(guess, mesh, mesh_dt, z, ncomp, ncomp + ny, TU)
+    return z, y, dmz
+end
+
 function __ascher_initial_stages(guess, mesh, mesh_dt, z, ncomp, ncy, TU)
     (; rho, acol) = TU
     T = eltype(acol)
@@ -192,7 +197,7 @@ function SciMLBase.solve!(cache::AscherCache{iip, T}) where {iip, T}
     u = [reshape(vcat(zᵢ, yᵢ), cache.state_shape) for (zᵢ, yᵢ) in zip(z, y)]
 
     return SciMLBase.build_solution(
-        cache.prob, cache.alg, cache.original_mesh, u;
+        cache.prob, cache.alg, copy(cache.original_mesh), u;
         interp = __ascher_interpolation(cache), retcode = info
     )
 end
@@ -207,8 +212,12 @@ function __perform_ascher_iteration(cache::AscherCache{iip, T}, abstol, adaptive
         cache.alg.nlsolve, cache.alg.optimize, cache.nlsolve_kwargs, cache.optimize_kwargs,
         cache.verbose
     )
+    initial_iterate = adaptive ? copy(nlprob.u0) : nlprob.u0
     nlsol = __internal_solve(nlprob, solve_alg; kwargs...)
-    __ascher_store_global!(cache, nlsol.u)
+    coarse_accepted = SciMLBase.successful_retcode(nlsol)
+    coarse_iterate = adaptive && !coarse_accepted ?
+        __best_restart_iterate(nlprob, initial_iterate, nlsol.u) : nlsol.u
+    __ascher_store_global!(cache, coarse_iterate)
     error_norm = 2 * abstol
     info = nlsol.retcode
 
@@ -221,43 +230,88 @@ function __perform_ascher_iteration(cache::AscherCache{iip, T}, abstol, adaptive
     # Early terminate if non-adaptive
     (adaptive == false) && return z, y, info, error_norm
 
-    # Preserve only the values needed for adaptive mesh selection.
-    dmz = [map(copy, interval) for interval in cache.dmz]
+    if !coarse_accepted && 2 * length(cache.mesh_dt) > cache.alg.max_num_subintervals
+        return z, y, info, error_norm
+    end
+
     mesh = copy(cache.mesh)
     mesh_dt = copy(cache.mesh_dt)
+    dmz = [map(copy, interval) for interval in cache.dmz]
+    fine_guess = __sample_on_halved_mesh(cache)
+    halve_mesh!(cache)
+    __expand_cache_for_error!(cache)
 
-    # for error estimation
-    # we construct a double mesh and solve the problem on halved mesh again to obtain the error estimation
-    # since we got the previous convergence on the initial mesh, we utilize this as the initial guess for our next nonlinear solving
-    if info == ReturnCode.Success
-        z_fine, y_fine, dmz_fine = __sample_on_halved_mesh(cache)
-        halve_mesh!(cache)
-        __expand_cache_for_error!(cache)
-        copyto!(cache.z, z_fine)
-        copyto!(cache.y, y_fine)
-        copyto!(cache.dmz, dmz_fine)
+    if !__ascher_select_mesh_guess!(cache, fine_guess)
+        __ascher_restore_mesh!(cache, mesh, mesh_dt, coarse_iterate, y)
+        info = coarse_accepted ? ReturnCode.Unstable : info
+        return z, y, info, error_norm
+    end
 
-        _nlprob = __construct_nlproblem(cache)
-        nlsol = solve(_nlprob, solve_alg; kwargs...)
+    if !coarse_accepted
+        __expand_cache_for_next_iter!(cache)
+        return z, y, ReturnCode.Success, error_norm
+    end
 
-        __ascher_store_global!(cache, nlsol.u)
-        error_norm = error_estimate!(cache)
-        if norm(error_norm) > abstol
-            mesh_selector!(cache, z, dmz, mesh, mesh_dt, abstol)
-            __expand_cache_for_next_iter!(cache)
-        end
-    else # Something bad happened
-        if 2 * (length(cache.mesh) - 1) > cache.alg.max_num_subintervals
-            # The solving process failed
-            info = ReturnCode.Failure
-        else
-            # doesn't need to halve the mesh again, just use the expanded cache
-            info = ReturnCode.Success # Force a restart, use the expanded cache for the next iteration
-            __expand_cache_for_next_iter!(cache)
+    fine_prob = __construct_nlproblem(cache)
+    fine_sol = __internal_solve(fine_prob, solve_alg; kwargs...)
+    if !SciMLBase.successful_retcode(fine_sol)
+        __ascher_restore_mesh!(cache, mesh, mesh_dt, coarse_iterate, y)
+        return z, y, fine_sol.retcode, error_norm
+    end
+
+    __ascher_store_global!(cache, fine_sol.u)
+    error_norm = error_estimate!(cache)
+    error_size = norm(error_norm)
+    if !isfinite(error_size)
+        __ascher_restore_mesh!(cache, mesh, mesh_dt, coarse_iterate, y)
+        return z, y, ReturnCode.Unstable, error_norm
+    end
+    if error_size > abstol
+        accepted = __ascher_global_solution(__ascher_profile_metadata(cache), fine_sol.u)
+        mesh_selector!(cache, z, dmz, mesh, mesh_dt, abstol)
+        __expand_cache_for_next_iter!(cache)
+        if cache.mesh != accepted.cache.mesh
+            guess = __ascher_guess_on_mesh(
+                t -> vec(accepted(t)), cache.mesh, cache.mesh_dt, cache.ncomp, cache.ny, cache.TU
+            )
+            if !__ascher_select_mesh_guess!(cache, guess)
+                __ascher_restore_mesh!(cache, mesh, mesh_dt, coarse_iterate, y)
+                return z, y, ReturnCode.Unstable, error_norm
+            end
         end
     end
 
     return z, y, info, error_norm
+end
+
+function __ascher_select_mesh_guess!(cache, refined_guess)
+    user_guess = __ascher_guess_evaluator(cache.prob.u0, cache.mesh, cache.p)
+    user_guess_on_mesh = __ascher_guess_on_mesh(
+        user_guess, cache.mesh, cache.mesh_dt, cache.ncomp, cache.ny, cache.TU
+    )
+    refined_x = __ascher_pack_global(refined_guess[1], refined_guess[3])
+    user_x = __ascher_pack_global(user_guess_on_mesh[1], user_guess_on_mesh[3])
+    seed_prob = __construct_ascher_global_nlproblem(cache, refined_x; prepare_jacobian = false)
+    refined_norm = __restart_residual_norm(seed_prob, refined_x)
+    user_norm = __restart_residual_norm(seed_prob, user_x)
+    isfinite(min(refined_norm, user_norm)) || return false
+
+    z, y, dmz = user_norm < refined_norm ? user_guess_on_mesh : refined_guess
+    copyto!(cache.z, z)
+    copyto!(cache.y, y)
+    copyto!(cache.dmz, dmz)
+    return true
+end
+
+function __ascher_restore_mesh!(cache, mesh, mesh_dt, x, y)
+    resize!(cache.mesh, length(mesh))
+    copyto!(cache.mesh, mesh)
+    resize!(cache.mesh_dt, length(mesh_dt))
+    copyto!(cache.mesh_dt, mesh_dt)
+    __expand_cache_for_next_iter!(cache)
+    __ascher_store_global!(cache, x)
+    foreach(copyto!, cache.y, y)
+    return nothing
 end
 
 """
@@ -403,20 +457,33 @@ __construct_nlproblem(cache::AscherCache) = __construct_nlproblem(cache, cache.p
 
 __construct_nlproblem(cache::AscherCache, ::StandardBVProblem) = __construct_ascher_global_nlproblem(cache)
 
-function __construct_ascher_global_nlproblem(cache::AscherCache{iip, T}) where {iip, T}
-    x = vcat(reduce(vcat, cache.z), [v for interval in cache.dmz for stage in interval for v in stage])
-    nbc = if cache.pt isa TwoPointBVProblem
-        sum(length, cache.bcresid_prototype)
-    else
-        isnothing(cache.prob.f.bcresid_prototype) ? cache.ncomp : length(cache.bcresid_prototype)
+function __ascher_pack_global(z, dmz)
+    return vcat(reduce(vcat, z), [v for interval in dmz for stage in interval for v in stage])
+end
+
+function __ascher_global_boundary_length(cache)
+    if cache.pt isa TwoPointBVProblem
+        return sum(length, cache.bcresid_prototype)
     end
+    return isnothing(cache.prob.f.bcresid_prototype) ? cache.ncomp : length(cache.bcresid_prototype)
+end
+
+function __construct_ascher_global_nlproblem(
+        cache::AscherCache{iip, T}, x = __ascher_pack_global(cache.z, cache.dmz);
+        prepare_jacobian = true
+    ) where {iip, T}
+    nbc = __ascher_global_boundary_length(cache)
     nres = length(x) - cache.ncomp + nbc
     loss! = (res, x, p) -> __ascher_global_loss!(res, x, p, cache)
     loss = isinplace(cache.prob) ? loss! : (x, p) -> (res = similar(x, nres); loss!(res, x, p); res)
     prototype = similar(x, nres)
-    jac_prototype, jac! = __ascher_global_jacobian(cache, x, prototype, nbc, loss!)
-    jac = isinplace(cache.prob) ? jac! :
-        ((x, p) -> (J = copy(jac_prototype); jac!(J, x, p); J))
+    jac_prototype, jac = if prepare_jacobian
+        jac_prototype, jac! = __ascher_global_jacobian(cache, x, prototype, nbc, loss!)
+        jac_prototype, isinplace(cache.prob) ? jac! :
+            ((x, p) -> (J = copy(jac_prototype); jac!(J, x, p); J))
+    else
+        spzeros(T, nres, length(x)), nothing
+    end
     cost = isnothing(cache.prob.f.cost) ? ((x, p) -> 0.0) :
         ((x, p) -> cache.prob.f.cost(__ascher_global_solution(cache, x), p))
     return __construct_internal_problem(
@@ -471,12 +538,16 @@ function __ascher_store_global!(cache, x)
     return nothing
 end
 
-function __ascher_interpolation(cache)
-    metadata = (;
+function __ascher_profile_metadata(cache)
+    return (;
         mesh = copy(cache.mesh), mesh_dt = copy(cache.mesh_dt),
         ncomp = cache.ncomp, ny = cache.ny, k = cache.k, TU = cache.TU,
         state_shape = cache.state_shape,
     )
+end
+
+function __ascher_interpolation(cache)
+    metadata = __ascher_profile_metadata(cache)
     z = reduce(hcat, cache.z)
     stages = reshape(
         [v for interval in cache.dmz for stage in interval for v in stage],
