@@ -909,4 +909,18 @@ end
         @test length(refined.t) > 5
         @test nodal_error(refined) < abstol
     end
+
+    # The high order estimate solves with `alias_u0 = true`, so handing it the returned
+    # solution's own vector leaves `original` disagreeing with the nodes beside it.
+    accepted = solve(
+        prob, MIRK4(); dt = 0.25, abstol = 1.0e-4, controller = GlobalErrorControl(),
+        nlsolve_kwargs = (; abstol = 1.0e-12, reltol = 0.0)
+    )
+    fixed = solve(prob, MIRK4(); dt = 0.25, adaptive = false)
+    @test length(accepted.t) == length(fixed.t)
+    @test maximum(maximum.(abs, accepted.u .- fixed.u)) < 1.0e-10
+    @test accepted.original.u ≈ reduce(vcat, accepted.u)
+    recomputed = similar(accepted.original.u)
+    accepted.original.prob.f(recomputed, accepted.original.u, accepted.original.prob.p)
+    @test recomputed ≈ accepted.original.resid
 end

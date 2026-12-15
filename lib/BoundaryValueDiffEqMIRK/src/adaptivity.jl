@@ -540,7 +540,9 @@ end
     new_prob = remake(prob, u0 = high_sol)
     high_cache = SciMLBase.__init(new_prob, __high_order_method(alg), adaptive = false)
 
-    high_nlprob = __construct_problem(high_cache, sol.u, high_sol)
+    # `alias_u0 = true` lets the high order solve write through its initial guess, and
+    # `sol.u` is the caller's own solution vector.
+    high_nlprob = __construct_problem(high_cache, copy(sol.u), high_sol)
     high_sol_nlprob = __solve(high_nlprob, nlsolve_alg; cache.nlsolve_kwargs..., alias_u0 = true)
     recursive_unflatten!(high_sol, high_sol_nlprob)
     error_norm = global_error(VectorOfArray(high_sol.u), cache.y₀, errors)
