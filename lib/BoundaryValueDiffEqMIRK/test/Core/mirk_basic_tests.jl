@@ -871,3 +871,56 @@ end
     @test sol.u[1][1:2] ≈ a1
     @test sol.u[end][1:2] ≈ a2
 end
+
+# https://github.com/SciML/BoundaryValueDiffEq.jl/issues/649
+@testset "GlobalErrorControl refines the mesh" begin
+    λ = 2 / cosh(0.5)^2
+    function f!(du, u, p, t)
+        du[1] = u[2]
+        du[2] = -λ * exp(u[1])
+    end
+    function bc!(residual, u, p, t)
+        residual[1] = u(0.0)[1]
+        residual[2] = u(1.0)[1]
+    end
+    prob = BVProblem(f!, bc!, [0.0, 0.0], (0.0, 1.0))
+    exact(t) = [2log(cosh(0.5) / cosh(t - 0.5)), -2tanh(t - 0.5)]
+    nodal_error(sol) = maximum(
+        i -> maximum(abs.(sol.u[i] .- exact(sol.t[i])) ./ (1 .+ abs.(exact(sol.t[i])))),
+        eachindex(sol.t)
+    )
+
+    sol = solve(
+        prob, MIRK4(); dt = 0.25, abstol = 1.0e-6, controller = GlobalErrorControl()
+    )
+    @test SciMLBase.successful_retcode(sol)
+    @test length(sol.t) > 5
+    @test maximum(t -> maximum(abs, sol(t) .- exact(t)), range(0.0, 1.0, length = 101)) < 5.0e-6
+
+    # Every controller that refines goes through the same mesh transfer, and these three
+    # reach it on meshes the case above does not.
+    for (alg, controller, abstol) in (
+            (MIRK2(), GlobalErrorControl(), 1.0e-4),
+            (MIRK3(), GlobalErrorControl(), 1.0e-6),
+            (MIRK4(), HybridErrorControl(), 1.0e-6),
+        )
+        refined = solve(prob, alg; dt = 0.25, abstol, controller)
+        @test SciMLBase.successful_retcode(refined)
+        @test length(refined.t) > 5
+        @test nodal_error(refined) < abstol
+    end
+
+    # The high order estimate solves with `alias_u0 = true`, so handing it the returned
+    # solution's own vector leaves `original` disagreeing with the nodes beside it.
+    accepted = solve(
+        prob, MIRK4(); dt = 0.25, abstol = 1.0e-4, controller = GlobalErrorControl(),
+        nlsolve_kwargs = (; abstol = 1.0e-12, reltol = 0.0)
+    )
+    fixed = solve(prob, MIRK4(); dt = 0.25, adaptive = false)
+    @test length(accepted.t) == length(fixed.t)
+    @test maximum(maximum.(abs, accepted.u .- fixed.u)) < 1.0e-10
+    @test accepted.original.u ≈ reduce(vcat, accepted.u)
+    recomputed = similar(accepted.original.u)
+    accepted.original.prob.f(recomputed, accepted.original.u, accepted.original.prob.p)
+    @test recomputed ≈ accepted.original.resid
+end
