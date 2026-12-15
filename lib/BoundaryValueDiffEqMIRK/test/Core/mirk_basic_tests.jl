@@ -884,13 +884,29 @@ end
         residual[2] = u(1.0)[1]
     end
     prob = BVProblem(f!, bc!, [0.0, 0.0], (0.0, 1.0))
+    exact(t) = [2log(cosh(0.5) / cosh(t - 0.5)), -2tanh(t - 0.5)]
+    nodal_error(sol) = maximum(
+        i -> maximum(abs.(sol.u[i] .- exact(sol.t[i])) ./ (1 .+ abs.(exact(sol.t[i])))),
+        eachindex(sol.t)
+    )
 
     sol = solve(
         prob, MIRK4(); dt = 0.25, abstol = 1.0e-6, controller = GlobalErrorControl()
     )
     @test SciMLBase.successful_retcode(sol)
     @test length(sol.t) > 5
-
-    exact(t) = [2log(cosh(0.5) / cosh(t - 0.5)), -2tanh(t - 0.5)]
     @test maximum(t -> maximum(abs, sol(t) .- exact(t)), range(0.0, 1.0, length = 101)) < 5.0e-6
+
+    # Every controller that refines goes through the same mesh transfer, and these three
+    # reach it on meshes the case above does not.
+    for (alg, controller, abstol) in (
+            (MIRK2(), GlobalErrorControl(), 1.0e-4),
+            (MIRK3(), GlobalErrorControl(), 1.0e-6),
+            (MIRK4(), HybridErrorControl(), 1.0e-6),
+        )
+        refined = solve(prob, alg; dt = 0.25, abstol, controller)
+        @test SciMLBase.successful_retcode(refined)
+        @test length(refined.t) > 5
+        @test nodal_error(refined) < abstol
+    end
 end
