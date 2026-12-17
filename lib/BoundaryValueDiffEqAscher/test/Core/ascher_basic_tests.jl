@@ -660,7 +660,13 @@ end
     using LinearAlgebra: Diagonal
     f(u, p, t) = [t^2, (u[2] - 1)^3 + (u[2] - 1) - (1 - cospi(16t))]
     bc(u, p, t) = [u(0.0)[1] - 2]
-    analytic(u0, p, t) = [2 + t^3 / 3, 1.0]
+    function analytic(u0, p, t)
+        a = 1 - cospi(16t)
+        sqrt3 = sqrt(3.0)
+        y = 1 + (2 / sqrt3) * sinh(asinh(3 * sqrt3 * a / 2) / 3)
+        return [2 + t^3 / 3, y]
+    end
+    @test abs(f(analytic(nothing, nothing, 1 / 16), nothing, 1 / 16)[2]) < 10eps(Float64)
     kwargs = (; mass_matrix = Diagonal([1.0, 0.0]), bcresid_prototype = zeros(1))
     # Midpoint collocation on the coarse mesh: the algebraic stage is exactly 1
     mesh = collect(0.0:0.25:1.0)
