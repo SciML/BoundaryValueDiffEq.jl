@@ -366,6 +366,21 @@ end
     end
 end
 
+@testset "Ascher two-point initial guesses" begin
+    f(u, p, t) = [u[2], 0.0]
+    bca(u, p) = [u[1] - 1.0]
+    bcb(u, p) = [u[2] - 1.0]
+    exact(t) = [1.0 + t, 1.0]
+    for guess in ((p, t) -> exact(t), [exact(t) for t in 0.0:0.25:1.0])
+        @testset "$(typeof(guess))" begin
+            prob = TwoPointBVProblem(f, (bca, bcb), guess, (0.0, 1.0); nlls = false)
+            sol = solve(prob, Ascher2(); dt = 0.25, adaptive = false)
+            @test successful_retcode(sol)
+            @test all(u ≈ exact(t) for (u, t) in zip(sol.u, sol.t))
+        end
+    end
+end
+
 @testset "Interpolated boundary conditions" begin
     # Two interior evaluation points in one residual also exercises coupling
     # between intervals, which separated side conditions cannot represent.
