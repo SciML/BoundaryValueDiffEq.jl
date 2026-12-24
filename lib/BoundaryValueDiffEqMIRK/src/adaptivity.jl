@@ -477,7 +477,10 @@ end
 end
 
 # Defect estimation
-@inline __mirk_mass_derivative(mass::LinearAlgebra.UniformScaling, derivative, row) = derivative[row]
+@inline __mirk_mass_derivative(mass::LinearAlgebra.UniformScaling, derivative, row) =
+    mass.λ * derivative[row]
+@inline __mirk_mass_derivative(mass::AbstractVector, derivative, row) =
+    row > length(mass) ? derivative[row] : mass[row] * derivative[row]
 @inline function __mirk_mass_derivative(mass::AbstractMatrix, derivative, row)
     row > size(mass, 1) && return derivative[row]
     value = zero(eltype(derivative))
@@ -539,7 +542,8 @@ function error_estimate!(
         cache.alg.platform, errors, __mirk_collocation(cache), __mirk_rhs_tmp(cache),
         __mirk_stages(cache), __mirk_interp_stages(cache), __mirk_states(cache), cache.f, cache.p,
         cache.mesh, cache.mesh_dt, Val(nameof(typeof(cache.alg))),
-        cache.in_size, Val(iip), cache.singular_term, cache.ITU.τ_star, cache.mass_matrix
+        cache.in_size, Val(iip), cache.singular_term, cache.ITU.τ_star,
+        __mirk_device_mass_scale(cache.mass_matrix)
     )
     info = !isfinite(defect) ? ReturnCode.Unstable :
         defect > controller.defect_threshold ? ReturnCode.Failure : ReturnCode.Success

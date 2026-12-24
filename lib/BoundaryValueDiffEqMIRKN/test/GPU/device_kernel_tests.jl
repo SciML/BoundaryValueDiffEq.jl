@@ -1,4 +1,5 @@
 using BoundaryValueDiffEqMIRKN, Test, SparseArrays, LinearAlgebra
+using SciMLBase: solve!
 using StaticArrays: SVector
 const MN = BoundaryValueDiffEqMIRKN
 const FD = MN.ForwardDiff
@@ -134,4 +135,18 @@ end
     known = device_test_cache(prob, MIRKN6(; jac_alg = BVPJacobianAlgorithm(; bc_diffmode = mode)))
     @test !BoundaryValueDiffEqMIRKN.__mirkn_jacobian_plan(known).boundary_fallback
     @test BoundaryValueDiffEqMIRKN.__mirkn_jacobian_plan(known).pattern[1:2, :] == pattern
+end
+
+@testset "Resident MIRKN interpolation respects continuity at knots" begin
+    f_mn!(ddu, du, u, p, t) = (ddu[1] = 2.0; nothing)
+    bc_mn!(r, du, u, p, t) = (r[1] = u(t[1])[1]; r[2] = u(t[end])[1] - 1.0; nothing)
+    prob = SecondOrderBVProblem(f_mn!, bc_mn!, [0.0], (0.0, 1.0))
+    cache = device_test_cache(prob, MIRKN4(); dt = 0.25)
+    sol = solve!(cache)
+    @test sol(0.5; idxs = 1, continuity = :left) ≈ 0.25 atol = 1.0e-12
+    @test sol(0.5; idxs = 1, continuity = :right) ≈ 0.25 atol = 1.0e-12
+    @test sol(0.5, Val{1}; idxs = 1, continuity = :left) ≈ 0.75 atol = 1.0e-12
+    @test sol(0.5, Val{1}; idxs = 1, continuity = :right) ≈ 1.25 atol = 1.0e-12
+    @test sol(0.0, Val{1}; idxs = 1, continuity = :left) ≈ 0.25 atol = 1.0e-12
+    @test sol(1.0, Val{1}; idxs = 1, continuity = :right) ≈ 1.75 atol = 1.0e-12
 end

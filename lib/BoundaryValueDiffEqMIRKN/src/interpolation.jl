@@ -51,11 +51,11 @@ Base.@propagate_inbounds Base.getindex(sol::MIRKNDeviceEvalSol, ::Colon, ::Colon
     i > length(sol) ? nothing : (sol[i], i + 1)
 
 # Binary search is callable on device meshes; no host indexing is needed.
-@inline function __mirkn_device_interval(t, mesh)
+@inline function __mirkn_device_interval(t, mesh, left::Bool = false)
     lo, hi = 1, length(mesh)
     @inbounds while lo + 1 < hi
         mid = (lo + hi) ÷ 2
-        if mesh[mid] <= t
+        if left ? mesh[mid] < t : mesh[mid] <= t
             lo = mid
         else
             hi = mid
@@ -98,10 +98,10 @@ SciMLBase.interp_summary(::MIRKNDeviceInterpolation) = "MIRKN device linear inte
 @inline __mirkn_device_output_index(idxs::Integer, j) = idxs
 @inline __mirkn_device_output_index(idxs, j) = @inbounds idxs[j]
 
-@kernel function __mirkn_device_interpolate_kernel!(out, y, mesh, t, idxs, ::Val{D}) where {D}
+@kernel function __mirkn_device_interpolate_kernel!(out, y, mesh, t, idxs, ::Val{D}, left::Bool) where {D}
     j = @index(Global, Linear)
     row = __mirkn_device_output_index(idxs, j)
-    i = __mirkn_device_interval(t, mesh)
+    i = __mirkn_device_interval(t, mesh, left)
     @inbounds begin
         h = mesh[i + 1] - mesh[i]
         w = (t - mesh[i]) / h
@@ -120,7 +120,9 @@ function (id::MIRKNDeviceInterpolation)(t::Number, idxs, ::Type{Val{D}}, p, cont
     end
     out = similar(id.y, idxs === nothing ? n : (idxs isa Integer ? 1 : length(idxs)))
     device_idxs = idxs isa AbstractArray ? __device_parameter(id.platform, idxs) : idxs
-    __mirkn_device_interpolate_kernel!(id.platform)(out, id.y, id.t, t, device_idxs, Val(D); ndrange = length(out))
+    __mirkn_device_interpolate_kernel!(id.platform)(
+        out, id.y, id.t, t, device_idxs, Val(D), continuity === :left; ndrange = length(out)
+    )
     synchronize(id.platform)
     idxs isa Integer && return sum(out)
     idxs !== nothing && return out

@@ -118,7 +118,9 @@ adaptive_sol = solve(prob, MIRK4(; jac_alg = jac); dt = 0.1, abstol = 1.0e-7)
 
 For a general `BVProblem`, the boundary function receives a solution-like object
 and can use interpolation, for example `u(t[1])[1]` and `u(t[end])[1]`. This differs
-from the endpoint-state interface of `TwoPointBVProblem`.
+from the endpoint-state interface of `TwoPointBVProblem`. Resident MIRK supports
+nonsingular `UniformScaling` and diagonal mass matrices; singular or non-diagonal
+mass matrices are rejected.
 
 ## FIRK: expanded or nested implicit stages
 

@@ -945,7 +945,7 @@ slopes. For `UniformScaling` this is `yᵢ₊₁[j] - yᵢ[j]`; rows beyond the 
 `mass_matrix` are treated as identity rows (see [`__mass_stage_entry`](@ref)).
 """
 @inline function __mass_mesh_entry(mass_matrix::UniformScaling, yᵢ₊₁, yᵢ, j)
-    return yᵢ₊₁[j] - yᵢ[j]
+    return mass_matrix.λ * (yᵢ₊₁[j] - yᵢ[j])
 end
 
 @inline function __mass_mesh_entry(mass_matrix::AbstractMatrix, yᵢ₊₁, yᵢ, j)

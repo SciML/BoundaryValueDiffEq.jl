@@ -1,7 +1,9 @@
 using BoundaryValueDiffEqMIRK
 using ADTypes: AutoFiniteDiff, AutoForwardDiff, AutoSparse, KnownJacobianSparsityDetector
 using BoundaryValueDiffEqMIRK: ForwardDiff
-using SciMLBase: BVPFunction, BVProblem, TwoPointBVProblem, init, isinplace
+using LinearAlgebra: Diagonal, I
+using SciMLBase: BVPFunction, BVProblem, ODEFunction, TwoPointBVProblem, init, isinplace,
+    solve!, successful_retcode
 using SparseArrays: SparseMatrixCSC, nnz, nonzeros
 using Test
 
@@ -473,4 +475,67 @@ end
     @test product_J isa SparseMatrixCSC
     @test product_J !== MIRK.__mirk_jacobian(cache)
     @test size(MIRK.__mirk_jacobian(cache)) == (length(x) + 1, length(x))
+end
+
+@testset "Resident MIRK mass matrices" begin
+    f1!(du, u, p, t) = (du[1] = 2.0; nothing)
+    bc1!(res, u, p, t) = (res[1] = u(t[1])[1]; nothing)
+    for mm in (2I, [2.0;;], Diagonal([2.0]))
+        prob = BVProblem(ODEFunction(f1!; mass_matrix = mm), bc1!, [0.0], (0.0, 1.0))
+        cache = sparse_device_cache(prob; dt = 0.25)
+        sol = solve!(cache)
+        @test successful_retcode(sol)
+        @test sol.u[end] ≈ [1.0] atol = 1.0e-10
+        @test sol(0.125) ≈ [0.125] atol = 1.0e-10
+        @test sol(0.125, Val{1}) ≈ [1.0] atol = 1.0e-10
+    end
+
+    f2!(du, u, p, t) = (du[1] = 2.0; du[2] = 8.0; nothing)
+    bc2!(res, u, p, t) = (res[1] = u(t[1])[1]; res[2] = u(t[1])[2]; nothing)
+    prob2 = BVProblem(ODEFunction(f2!; mass_matrix = Diagonal([2.0, 4.0])), bc2!, [0.0, 0.0], (0.0, 1.0))
+    sol2 = solve!(sparse_device_cache(prob2; dt = 0.25))
+    @test successful_retcode(sol2)
+    @test sol2.u[end] ≈ [1.0, 2.0] atol = 1.0e-10
+    @test sol2(0.125) ≈ [0.125, 0.25] atol = 1.0e-10
+    @test sol2(0.125, Val{1}) ≈ [1.0, 2.0] atol = 1.0e-10
+
+    for bad_mm in (0I, [1.0 0.0; 0.0 0.0], [1.0 0.5; 0.0 1.0])
+        u0 = bad_mm isa AbstractMatrix ? zeros(size(bad_mm, 1)) : [0.0]
+        f = bad_mm isa AbstractMatrix ? f2! : f1!
+        bc = bad_mm isa AbstractMatrix ? bc2! : bc1!
+        prob_bad = BVProblem(ODEFunction(f; mass_matrix = bad_mm), bc, u0, (0.0, 1.0))
+        @test_throws ArgumentError sparse_device_cache(prob_bad; dt = 0.25)
+    end
+end
+
+@testset "Resident MIRK solve! refreshes mutable parameters" begin
+    f_reuse!(du, u, p, t) = (du[1] = p.rate[1]; nothing)
+    bc_reuse!(res, u, p, t) = (res[1] = u(t[1])[1] - p.start[1]; nothing)
+    prob = BVProblem(f_reuse!, bc_reuse!, [0.0], (0.0, 1.0), (; rate = [1.0], start = [0.0]))
+    cache = sparse_device_cache(prob; dt = 0.25)
+    sol1 = solve!(cache)
+    @test successful_retcode(sol1)
+    @test sol1.u[end] ≈ [1.0] atol = 1.0e-10
+
+    prob.p.rate[1] = 3.0
+    prob.p.start[1] = 2.0
+    sol2 = solve!(cache)
+    @test successful_retcode(sol2)
+    @test sol2.u[end] ≈ [5.0] atol = 1.0e-10
+    @test sol1.u[end] ≈ [1.0] atol = 1.0e-10
+end
+
+@testset "Resident MIRK sparse reuse tracks parameter-dependent BC time" begin
+    f_t!(du, u, p, t) = (du[1] = 1.0; nothing)
+    bc_t!(res, u, p, t) = (res[1] = u(p.t_eval[1])[1] - p.t_eval[1]; nothing)
+    prob = BVProblem(f_t!, bc_t!, [0.0], (0.0, 1.0), (; t_eval = [0.2]))
+    cache = sparse_device_cache(prob; dt = 0.25)
+    sol1 = solve!(cache)
+    @test successful_retcode(sol1)
+    @test sol1(0.2) ≈ [0.2] atol = 1.0e-10
+
+    prob.p.t_eval[1] = 0.8
+    sol2 = solve!(cache)
+    @test successful_retcode(sol2)
+    @test sol2(0.8) ≈ [0.8] atol = 1.0e-10
 end

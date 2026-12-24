@@ -306,6 +306,27 @@ function SciMLBase.__init(
 end
 
 
+function __mirk_device_mass_matrix(host_mass, nstates, to_device)
+    if host_mass isa LinearAlgebra.UniformScaling
+        iszero(host_mass.λ) &&
+            throw(ArgumentError("Resident MIRK does not support a singular mass matrix."))
+        return host_mass
+    elseif host_mass isa AbstractMatrix
+        (size(host_mass, 1) == size(host_mass, 2) && size(host_mass, 1) <= nstates) ||
+            throw(ArgumentError("Resident MIRK mass matrix must be square and fit the state size."))
+        LinearAlgebra.isdiag(host_mass) ||
+            throw(ArgumentError("Resident MIRK supports only nonsingular UniformScaling and diagonal mass matrices."))
+        diag_mass = collect(LinearAlgebra.diag(host_mass))
+        any(iszero, diag_mass) &&
+            throw(ArgumentError("Resident MIRK does not support a singular mass matrix."))
+        return LinearAlgebra.Diagonal(to_device(diag_mass))
+    end
+    throw(ArgumentError("Resident MIRK supports only nonsingular UniformScaling and diagonal mass matrices."))
+end
+
+@inline __mirk_device_mass_scale(mass::LinearAlgebra.Diagonal) = mass.diag
+@inline __mirk_device_mass_scale(mass) = mass
+
 function __init_mirk_device(
         prob, alg, u0; dt, abstol, adaptive, controller, nlsolve_kwargs,
         optimize_kwargs, verbose, kwargs...
@@ -335,11 +356,12 @@ function __init_mirk_device(
 
     _, T, M, N, _ = __extract_problem_details(prob; dt, check_positive_dt = true)
     nparameters = tune_parameters ? length(prob.p) : 0
+    to_device(x) = __device_parameter(platform, x)
+    device_mass = __mirk_device_mass_matrix(host_mass, M, to_device)
     M += nparameters
     host_mesh = collect(__extract_mesh(prob.u0, prob.tspan..., N))
     host_dt = diff(host_mesh)
 
-    to_device(x) = __device_parameter(platform, x)
     mesh, mesh_dt = to_device(host_mesh), to_device(host_dt)
     y_buffer = similar(u0, T, M * (N + 1))
     y = __reshape_buffer(y_buffer, M, N + 1)
@@ -378,7 +400,7 @@ function __init_mirk_device(
     tune_parameters && (f = BVPTunableRHS(f, nparameters))
     verbose_spec = _process_verbose_param(verbose)
     return MIRKCache{isinplace(prob), T, false, NoDiffCacheNeeded, tune_parameters}(
-        alg_order(alg), TU.s, M, in_size, f, to_device(host_mass), to_device(algebraic_indices),
+        alg_order(alg), TU.s, M, in_size, f, device_mass, to_device(algebraic_indices),
         prob.f.bc, prob, prob.problem_type,
         to_device(prob.p), alg, TU, ITU, nothing, nothing,
         mesh, mesh_dt, host_mesh, k, ki, y_buffer,
@@ -488,6 +510,8 @@ __mirk_reset_device_cache!(cache::MIRKCache) = nothing
 function __mirk_reset_device_cache!(
         cache::MIRKCache{iip, T, U, D, P, Y}
     ) where {iip, T, U, D, P, Y <: AbstractVector{<:Number}}
+    __device_copy_parameter!(cache.p, cache.prob.p)
+    __device_copy_parameter!(cache.singular_term, cache.prob.singular_term)
     return __mirk_reset_device_cache!(cache, __mirk_jacobian_plan(cache))
 end
 __mirk_reset_device_cache!(cache::MIRKCache, ::Nothing) = nothing
@@ -631,7 +655,8 @@ function __perform_mirk_iteration(
     __mirk_device_interp_setup!(
         cache.alg.platform, __mirk_interp_stages(cache), __mirk_collocation(cache), __mirk_stages(cache),
         __mirk_states(cache), cache.f, cache.p,
-        cache.mesh, cache.mesh_dt, cache.ITU, cache.in_size, Val(iip), cache.singular_term
+        cache.mesh, cache.mesh_dt, cache.ITU, cache.in_size, Val(iip), cache.singular_term,
+        __mirk_device_mass_scale(cache.mass_matrix)
     )
     info = sol_nlprob.retcode
     error_norm = zero(abstol)
@@ -717,11 +742,12 @@ function BoundaryValueDiffEqCore.__device_residual!(
     left = prod(cache.resid_size[1])
     collocation = reshape(view(resid, (left + 1):(left + M * (nodes - 1))), M, nodes - 1)
     (; c, v, x, b) = cache.TU
+    mass_scale = __mirk_device_mass_scale(cache.mass_matrix)
     __mirk_packed_collocation_kernel!(cache.alg.platform)(
         collocation, work.tmp, work.k, cache.f, y, cache.p, cache.mesh,
         cache.mesh_dt, c, v, x, b, cache.singular_term, cache.in_size,
         cache.in_size, P ? length(cache.p) : 0, Val(iip), Val(false), Val(P),
-        cache.mass_matrix, cache.algebraic_indices; ndrange = nodes - 1
+        LinearAlgebra.I, cache.algebraic_indices, mass_scale; ndrange = nodes - 1
     )
     synchronize(cache.alg.platform)
     if boundary
@@ -729,7 +755,7 @@ function BoundaryValueDiffEqCore.__device_residual!(
             __mirk_device_interp_setup!(
                 cache.alg.platform, work.ki, work.tmp, work.k, y, cache.f, cache.p,
                 cache.mesh, cache.mesh_dt, cache.ITU, cache.in_size,
-                Val(iip), cache.singular_term
+                Val(iip), cache.singular_term, mass_scale
             )
         end
         __mirk_device_bc_kernel!(cache.alg.platform)(

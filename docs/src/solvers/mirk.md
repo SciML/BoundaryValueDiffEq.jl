@@ -47,8 +47,10 @@ and forward/central `AutoFiniteDiff`, optionally wrapped in `AutoSparse`.
 
 CUDA resident solves use sparse CSR Jacobians. Load CUDA and CUDSS for the sparse
 direct-solve workflow. Mesh adaptivity and nonlinear least squares are supported;
-problems with algebraic variables require `adaptive = false`. Resident
-optimization and optimization constraints are unsupported. See
+problems with algebraic variables require `adaptive = false`. Resident MIRK
+supports nonsingular `UniformScaling` and diagonal mass matrices; singular or
+non-diagonal mass matrices are rejected. Resident optimization and optimization
+constraints are unsupported. See
 [Solving Boundary Value Problems on GPUs](@ref gpu) for setup and examples.
 
 ## Full List of Methods

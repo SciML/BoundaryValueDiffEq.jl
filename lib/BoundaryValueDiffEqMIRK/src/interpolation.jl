@@ -285,7 +285,8 @@ end
 # Extra interpolation stages on one interval, shared by nested and packed storage.
 # The RHS adapter accounts for the state's shape and any singular contribution.
 @inline function __mirk_interp_interval_values!(
-        KI, tmp, K, y_left, y_right, p, t_left, h, c, v, x, f::F, iip, singular_term, metadata
+        KI, tmp, K, y_left, y_right, p, t_left, h, c, v, x, f::F, iip, singular_term, metadata,
+        mass_scale = nothing
     ) where {F}
     stage = size(K, 2)
     extra = size(KI, 2)
@@ -305,30 +306,31 @@ end
             tmp[j] = (1 - v[r]) * y_left[j] + v[r] * y_right[j] + h * value
         end
         __mirk_rhs!(view(KI, :, r), f, tmp, p, t_left + c[r] * h, iip, singular_term, metadata)
+        __mirk_scale_slope!(KI, r, mass_scale)
     end
     return nothing
 end
 
 # Interpolant stages
 @kernel function __mirk_device_interp_setup_kernel!(
-        KI, tmp, K, y, f, p, mesh, mesh_dt, c, v, x, in_size, iip, singular_term
+        KI, tmp, K, y, f, p, mesh, mesh_dt, c, v, x, in_size, iip, singular_term, mass_scale
     )
     i = @index(Global, Linear)
     metadata = (; in_size, f_size = in_size, nparameters = 0, tune_parameters = Val(false))
     @inbounds __mirk_interp_interval_values!(
         view(KI, :, :, i), view(tmp, :, i), view(K, :, :, i),
         view(y, :, i), view(y, :, i + 1), p, mesh[i], mesh_dt[i], c, v, x,
-        f, iip, singular_term, metadata
+        f, iip, singular_term, metadata, mass_scale
     )
 end
 
 function __mirk_device_interp_setup!(
         platform, KI, tmp, K, y, f, p, mesh, mesh_dt,
-        itableau::MIRKInterpTableau, in_size, iip, singular_term
+        itableau::MIRKInterpTableau, in_size, iip, singular_term, mass_scale = nothing
     )
     __mirk_device_interp_setup_kernel!(platform)(
         KI, tmp, K, y, f, p, mesh, mesh_dt, itableau.c_star, itableau.v_star,
-        itableau.x_star, in_size, iip, singular_term; ndrange = length(mesh_dt)
+        itableau.x_star, in_size, iip, singular_term, mass_scale; ndrange = length(mesh_dt)
     )
     synchronize(platform)
     return KI

@@ -11,7 +11,7 @@ using ForwardDiff: ForwardDiff, pickchunksize
 using KernelAbstractions: KernelAbstractions, CPU, @index, @kernel, synchronize
 using Integrals: Integrals, IntegralProblem
 using LinearAlgebra: LinearAlgebra, mul!, UniformScaling
-using LinearSolve: KrylovJL_GMRES, KrylovJL_LSMR, UMFPACKFactorization
+using LinearSolve: KrylovJL_GMRES, KrylovJL_LSMR
 using LineSearch: BackTracking
 using NonlinearSolveFirstOrder: NonlinearSolveFirstOrder,
     GaussNewton, LevenbergMarquardt, NewtonRaphson, TrustRegion

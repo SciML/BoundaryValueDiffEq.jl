@@ -4,7 +4,7 @@ using BoundaryValueDiffEqCore: AbstractBoundaryValueDiffEqCache, SparseJacobianC
     __default_linsolve, __default_sparse_linsolve, __device_sparse_linsolve, __internal_solve,
     __needs_sparse_damping
 using KernelAbstractions: CPU
-using LinearSolve: KrylovJL_GMRES, KrylovJL_LSMR, LUFactorization, UMFPACKFactorization
+using LinearSolve: KrylovJL_GMRES, KrylovJL_LSMR, LUFactorization
 using NonlinearSolveBase: NonlinearSolveBase, NonlinearSolvePolyAlgorithm
 using SparseArrays: sparse
 using Test
@@ -19,9 +19,17 @@ end
     # A non-Array storage token exercises the backend fallback without a GPU.
     @test __default_linsolve(nothing) == KrylovJL_GMRES()
     A = sparse([2.0 1.0; 1.0 3.0])
-    @test __default_sparse_linsolve(A) isa UMFPACKFactorization
+    b = [1.0, 2.0]
+    @test __default_sparse_linsolve(A) == KrylovJL_GMRES()
     @test __device_sparse_linsolve(A) === nothing
     @test __default_sparse_linsolve(sparse(Float32[2 1; 1 3])) == KrylovJL_GMRES()
+    nl = NonlinearProblem((u, p) -> A * u - b, zeros(2); jac = (u, p) -> A)
+    alg = __concrete_device_solve_algorithm(
+        nl, nothing, nothing; linsolve = __default_sparse_linsolve(A)
+    )
+    sol = __internal_solve(nl, alg; abstol = 1.0e-10)
+    @test successful_retcode(sol)
+    @test maximum(abs, A * sol.u - b) < 1.0e-9
 end
 
 @testset "Shared internal nonlinear solvers" begin

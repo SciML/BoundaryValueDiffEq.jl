@@ -18,11 +18,27 @@ end
 @inline _collocation_tmp(cache, u, ::DiffCacheNeeded) = get_tmp(cache, u)
 @inline _collocation_tmp(cache, _, ::NoDiffCacheNeeded) = cache
 
+@inline __mirk_scale_slope!(K, r, ::Nothing) = nothing
+@inline __mirk_scale_slope!(K, r, ::LinearAlgebra.UniformScaling{Bool}) = nothing
+@inline function __mirk_scale_slope!(K, r, mass::LinearAlgebra.UniformScaling)
+    @inbounds for j in axes(K, 1)
+        K[j, r] /= mass.λ
+    end
+    return nothing
+end
+@inline function __mirk_scale_slope!(K, r, mass::AbstractVector)
+    @inbounds for j in eachindex(mass)
+        K[j, r] /= mass[j]
+    end
+    return nothing
+end
+
 # Both nested CPU storage and packed device storage use these interval equations.
 # RHS dispatch handles state shapes, parameter tuning, and singular terms.
 @inline function __mirk_collocation_interval_values!(
         residual, tmp, K, y_left, y_right, p, t_left, h, c, v, x, b,
-        f::F, iip, singular_term, metadata, mass_matrix, algebraic_indices
+        f::F, iip, singular_term, metadata, mass_matrix, algebraic_indices,
+        mass_scale = nothing
     ) where {F}
     stage = size(K, 2)
     nstates = size(K, 1)
@@ -40,6 +56,7 @@ end
         __mirk_rhs!(
             view(K, :, r), f, tmp, p, t_left + c[r] * h, iip, singular_term, metadata
         )
+        __mirk_scale_slope!(K, r, mass_scale)
     end
 
     # Enforce algebraic equations at the right mesh node for index-1 DAEs.
@@ -241,7 +258,7 @@ function __mirk_device_collocation!(
         buffers.residual, buffers.tmp, buffers.k, __device_function(cache.prob.f.f), buffers.y,
         device_cache.p, buffers.mesh, buffers.mesh_dt, c, v, x, b,
         device_cache.singular_term, cache.in_size, f_size, nparameters,
-        iip, constraint, tune_parameters, device_cache.mass_matrix, device_cache.algebraic_indices; ndrange = length(cache.mesh_dt)
+        iip, constraint, tune_parameters, device_cache.mass_matrix, device_cache.algebraic_indices, nothing; ndrange = length(cache.mesh_dt)
     )
     synchronize(platform)
     copyto!(buffers.host_residual, buffers.residual)
@@ -278,13 +295,14 @@ end
 @kernel function __mirk_packed_collocation_kernel!(
         residual, tmp, K, f, y, p, mesh, mesh_dt, c, v, x, b,
         singular_term, in_size, f_size, nparameters, iip, constraint, tune_parameters,
-        mass_matrix, algebraic_indices
+        mass_matrix, algebraic_indices, mass_scale
     )
     i = @index(Global, Linear)
     @inbounds __mirk_collocation_interval_values!(
         view(residual, :, i), view(tmp, :, i), view(K, :, :, i),
         view(y, :, i), view(y, :, i + 1), p, mesh[i], mesh_dt[i], c, v, x, b,
         f, iip, constraint isa Val{true} ? nothing : singular_term,
-        (; in_size, f_size, nparameters, tune_parameters), mass_matrix, algebraic_indices
+        (; in_size, f_size, nparameters, tune_parameters), mass_matrix, algebraic_indices,
+        mass_scale
     )
 end
