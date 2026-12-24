@@ -1,7 +1,7 @@
 name = "BoundaryValueDiffEqAscher"
 uuid = "7227322d-7511-4e07-9247-ad6ff830280e"
 authors = ["Qingyu Qu <erikqqy123@gmail.com>"]
-version = "1.18.3"
+version = "1.18.4"
 
 [deps]
 ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
@@ -23,18 +23,18 @@ BoundaryValueDiffEqCore = {path = "../BoundaryValueDiffEqCore"}
 
 [compat]
 SafeTestsets = "0.1.0"
-ADTypes = "1.14"
+ADTypes = "1.22"
 AlmostBlockDiagonals = "0.1.10"
 BoundaryValueDiffEqCore = "2.8.1"
 ConcreteStructs = "0.2.3"
 DiffEqDevTools = "3"
-DifferentiationInterface = "0.7.15"
+DifferentiationInterface = "0.7.18"
 FastClosures = "0.3.2"
-ForwardDiff = "1"
-KernelAbstractions = "0.9"
+ForwardDiff = "1.4"
+KernelAbstractions = "0.9.41"
 LinearAlgebra = "1.10"
 Random = "1.10"
-RecursiveArrayTools = "4"
+RecursiveArrayTools = "4.3"
 SciMLBase = "3.30"
 SciMLTesting = "2.4"
 Setfield = "1.1.1"
