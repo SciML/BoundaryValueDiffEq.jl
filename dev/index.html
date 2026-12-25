@@ -3,7 +3,7 @@
 Pkg.add(&quot;BoundaryValueDiffEq&quot;)</code></pre><h2 id="Contributing"><a class="docs-heading-anchor" href="#Contributing">Contributing</a><a id="Contributing-1"></a><a class="docs-heading-anchor-permalink" href="#Contributing" title="Permalink"></a></h2><ul><li><p>Please refer to the <a href="https://github.com/SciML/ColPrac/blob/master/README.md">SciML ColPrac: Contributor&#39;s Guide on Collaborative Practices for Community Packages</a> for guidance on PRs, issues, and other matters relating to contributing to SciML.</p></li><li><p>See the <a href="https://github.com/SciML/SciMLStyle">SciML Style Guide</a> for common coding practices and other style decisions.</p></li><li><p>There are a few community forums:</p><ul><li>The #diffeq-bridged and #sciml-bridged channels in the <a href="https://julialang.org/slack/">Julia Slack</a></li><li>The #diffeq-bridged and #sciml-bridged channels in the <a href="https://julialang.zulipchat.com/#narrow/stream/279055-sciml-bridged">Julia Zulip</a></li><li>On the <a href="https://discourse.julialang.org">Julia Discourse forums</a></li><li>See also <a href="https://sciml.ai/community/">SciML Community page</a></li></ul></li></ul><h2 id="Reproducibility"><a class="docs-heading-anchor" href="#Reproducibility">Reproducibility</a><a id="Reproducibility-1"></a><a class="docs-heading-anchor-permalink" href="#Reproducibility" title="Permalink"></a></h2><details><summary>The documentation of this SciML package was built using these direct dependencies,</summary><pre class="documenter-example-output"><code class="nohighlight hljs ansi"><span class="sgr32"><span class="sgr1">Status</span></span> `~/_work/BoundaryValueDiffEq.jl/BoundaryValueDiffEq.jl/docs/Project.toml`
   <span class="sgr90">[47edcb42] </span>ADTypes v1.25.1
   <span class="sgr90">[764a87c0] </span>BoundaryValueDiffEq v5.25.2 `~/_work/BoundaryValueDiffEq.jl/BoundaryValueDiffEq.jl`
-  <span class="sgr90">[7227322d] </span>BoundaryValueDiffEqAscher v1.18.4 `../lib/BoundaryValueDiffEqAscher`
+  <span class="sgr90">[7227322d] </span>BoundaryValueDiffEqAscher v1.18.5 `../lib/BoundaryValueDiffEqAscher`
   <span class="sgr90">[56b672f2] </span>BoundaryValueDiffEqCore v2.8.6 `../lib/BoundaryValueDiffEqCore`
   <span class="sgr90">[85d9eb09] </span>BoundaryValueDiffEqFIRK v1.20.2 `../lib/BoundaryValueDiffEqFIRK`
   <span class="sgr90">[1a22d4ce] </span>BoundaryValueDiffEqMIRK v1.19.4 `../lib/BoundaryValueDiffEqMIRK`
@@ -13,13 +13,13 @@ Pkg.add(&quot;BoundaryValueDiffEq&quot;)</code></pre><h2 id="Contributing"><a cl
   <span class="sgr90">[e30172f5] </span>Documenter v1.20.0
   <span class="sgr90">[daee34ce] </span>DocumenterCitations v1.5.0
   <span class="sgr90">[d12716ef] </span>DocumenterInterLinks v1.1.0
-  <span class="sgr90">[87fe0de2] </span>LineSearch v0.1.22
-  <span class="sgr90">[7ed4a6bd] </span>LinearSolve v5.25.0
+  <span class="sgr90">[87fe0de2] </span>LineSearch v0.1.23
+  <span class="sgr90">[7ed4a6bd] </span>LinearSolve v5.26.1
   <span class="sgr90">[43fad042] </span>OptimizationIpopt v1.5.1
   <span class="sgr90">[1dea7af3] </span>OrdinaryDiffEq v7.8.4
   <span class="sgr90">[b1df2697] </span>OrdinaryDiffEqTsit5 v2.2.1
   <span class="sgr90">[91a5bcdd] </span>Plots v1.41.11
-  <span class="sgr90">[0bca4576] </span>SciMLBase v3.63.3
+  <span class="sgr90">[0bca4576] </span>SciMLBase v3.63.6
   <span class="sgr90">[be0294bd] </span>SimpleBoundaryValueDiffEq v1.6.1
   <span class="sgr90">[37e2e46d] </span>LinearAlgebra v1.13.0</code></pre></details><details><summary>and using this machine and Julia version.</summary><pre class="documenter-example-output"><code class="nohighlight hljs ansi">Julia Version 1.13.5
 Commit f7631d18750 (2026-12-10 07:42 UTC)
@@ -27,9 +27,9 @@ Build Info:
   Official https://julialang.org release
 Platform Info:
   OS: Linux (x86_64-linux-gnu)
-  CPU: 192 × AMD EPYC 9455 48-Core Processor
+  CPU: 112 × AMD EPYC 7663 56-Core Processor
   WORD_SIZE: 64
-  LLVM: libLLVM-20.1.8 (ORCJIT, znver5)
+  LLVM: libLLVM-20.1.8 (ORCJIT, znver3)
   GC: Built with stock GC
 Threads: 1 default, 1 interactive, 1 GC (on 4 virtual cores)
 Environment:
@@ -54,13 +54,13 @@ Environment:
   <span class="sgr90">[e2ed5e7c] </span>Bijections v0.2.2
   <span class="sgr90">[b2a6c25c] </span>BinaryHeaps v1.1.0
   <span class="sgr90">[764a87c0] </span>BoundaryValueDiffEq v5.25.2 `~/_work/BoundaryValueDiffEq.jl/BoundaryValueDiffEq.jl`
-  <span class="sgr90">[7227322d] </span>BoundaryValueDiffEqAscher v1.18.4 `../lib/BoundaryValueDiffEqAscher`
+  <span class="sgr90">[7227322d] </span>BoundaryValueDiffEqAscher v1.18.5 `../lib/BoundaryValueDiffEqAscher`
   <span class="sgr90">[56b672f2] </span>BoundaryValueDiffEqCore v2.8.6 `../lib/BoundaryValueDiffEqCore`
   <span class="sgr90">[85d9eb09] </span>BoundaryValueDiffEqFIRK v1.20.2 `../lib/BoundaryValueDiffEqFIRK`
   <span class="sgr90">[1a22d4ce] </span>BoundaryValueDiffEqMIRK v1.19.4 `../lib/BoundaryValueDiffEqMIRK`
   <span class="sgr90">[9255f1d6] </span>BoundaryValueDiffEqMIRKN v1.18.1 `../lib/BoundaryValueDiffEqMIRKN`
   <span class="sgr90">[ed55bfe0] </span>BoundaryValueDiffEqShooting v1.19.1 `../lib/BoundaryValueDiffEqShooting`
-  <span class="sgr90">[70df07ce] </span>BracketingNonlinearSolve v1.16.0
+  <span class="sgr90">[70df07ce] </span>BracketingNonlinearSolve v1.17.0
   <span class="sgr90">[fa961155] </span>CEnum v1.0.0
   <span class="sgr90">[944b1d66] </span>CodecZlib v0.7.9
   <span class="sgr90">[35d6a980] </span>ColorSchemes v3.32.0
@@ -129,15 +129,15 @@ Environment:
 <span class="sgr33">⌅</span> <span class="sgr90">[63c18a36] </span>KernelAbstractions v0.9.48
   <span class="sgr90">[ba0b0d4f] </span>Krylov v0.10.14
   <span class="sgr90">[2faa5264] </span>LHLFactorization v2.6.0
-  <span class="sgr90">[929cbde3] </span>LLVM v10.14.0
+  <span class="sgr90">[929cbde3] </span>LLVM v10.14.1
   <span class="sgr90">[b964fa9f] </span>LaTeXStrings v1.4.1
 <span class="sgr33">⌅</span> <span class="sgr90">[23fbe1c1] </span>Latexify v0.16.18
   <span class="sgr90">[73f95e8e] </span>LatticeRules v0.0.3
   <span class="sgr90">[0e77f7df] </span>LazilyInitializedFields v1.3.0
   <span class="sgr90">[5078a376] </span>LazyArrays v2.14.14
   <span class="sgr90">[21706172] </span>LazyJLLWrappers v1.2.7
-  <span class="sgr90">[87fe0de2] </span>LineSearch v0.1.22
-  <span class="sgr90">[7ed4a6bd] </span>LinearSolve v5.25.0
+  <span class="sgr90">[87fe0de2] </span>LineSearch v0.1.23
+  <span class="sgr90">[7ed4a6bd] </span>LinearSolve v5.26.1
   <span class="sgr90">[2ab3a3ac] </span>LogExpFunctions v1.0.6
   <span class="sgr90">[e6f89c97] </span>LoggingExtras v1.3.0
   <span class="sgr90">[1914dd2f] </span>MacroTools v0.5.17
@@ -149,21 +149,21 @@ Environment:
   <span class="sgr90">[4886b29c] </span>MonteCarloIntegration v0.4.1
   <span class="sgr90">[46d2c3a1] </span>MuladdMacro v0.2.8
   <span class="sgr90">[77ba4419] </span>NaNMath v1.2.0
-  <span class="sgr90">[8913a72c] </span>NonlinearSolve v4.34.0
-  <span class="sgr90">[be0214bd] </span>NonlinearSolveBase v2.59.0
+  <span class="sgr90">[8913a72c] </span>NonlinearSolve v4.34.1
+  <span class="sgr90">[be0214bd] </span>NonlinearSolveBase v2.59.1
   <span class="sgr90">[5959db7a] </span>NonlinearSolveFirstOrder v2.11.3
   <span class="sgr90">[9a2c21bd] </span>NonlinearSolveQuasiNewton v1.17.2
   <span class="sgr90">[26075421] </span>NonlinearSolveSpectralMethods v1.9.1
-  <span class="sgr90">[bca83a33] </span>OptimizationBase v5.11.0
+  <span class="sgr90">[bca83a33] </span>OptimizationBase v5.11.2
   <span class="sgr90">[43fad042] </span>OptimizationIpopt v1.5.1
   <span class="sgr90">[bac558e1] </span>OrderedCollections v2.0.3
   <span class="sgr90">[1dea7af3] </span>OrdinaryDiffEq v7.8.4
   <span class="sgr90">[6ad6398a] </span>OrdinaryDiffEqBDF v2.7.1
-  <span class="sgr90">[bbf590c4] </span>OrdinaryDiffEqCore v4.23.3
+  <span class="sgr90">[bbf590c4] </span>OrdinaryDiffEqCore v4.23.4
   <span class="sgr90">[50262376] </span>OrdinaryDiffEqDefault v2.6.4
   <span class="sgr90">[4302a76b] </span>OrdinaryDiffEqDifferentiation v3.16.3
   <span class="sgr90">[127b3ac7] </span>OrdinaryDiffEqNonlinearSolve v2.13.1
-  <span class="sgr90">[43230ef6] </span>OrdinaryDiffEqRosenbrock v2.9.3
+  <span class="sgr90">[43230ef6] </span>OrdinaryDiffEqRosenbrock v2.9.4
   <span class="sgr90">[b4bd8bb3] </span>OrdinaryDiffEqRosenbrockTableaus v2.4.2
   <span class="sgr90">[2d112036] </span>OrdinaryDiffEqSDIRK v2.11.3
   <span class="sgr90">[b1df2697] </span>OrdinaryDiffEqTsit5 v2.2.1
@@ -194,7 +194,7 @@ Environment:
   <span class="sgr90">[79098fc4] </span>Rmath v0.9.0
   <span class="sgr90">[f2b01f46] </span>Roots v3.0.18
   <span class="sgr90">[7e49a35a] </span>RuntimeGeneratedFunctions v0.5.28
-  <span class="sgr90">[0bca4576] </span>SciMLBase v3.63.3
+  <span class="sgr90">[0bca4576] </span>SciMLBase v3.63.6
   <span class="sgr90">[19f34311] </span>SciMLJacobianOperators v0.1.21
   <span class="sgr90">[a6db7da4] </span>SciMLLogging v2.1.1
   <span class="sgr90">[c0aeaf25] </span>SciMLOperators v1.31.0
@@ -381,4 +381,4 @@ Environment:
   <span class="sgr90">[8e850b90] </span>libblastrampoline_jll v5.15.0+0
   <span class="sgr90">[8e850ede] </span>nghttp2_jll v1.70.0+0
   <span class="sgr90">[3f19e933] </span>p7zip_jll v17.8.5+0
-<span class="sgr36"><span class="sgr1">Info</span></span> Packages marked with <span class="sgr33">⌅</span> have new versions available but compatibility constraints restrict them from upgrading. To see why use `status --outdated -m`</code></pre></details><p>You can also download the <a href="https://github.com/SciML/BoundaryValueDiffEq.jl/tree/gh-pages/v5.25.2/assets/Manifest.toml">manifest</a> file and the <a href="https://github.com/SciML/BoundaryValueDiffEq.jl/tree/gh-pages/v5.25.2/assets/Project.toml">project</a> file.</p></article><nav class="docs-footer"><a class="docs-footer-nextpage" href="tutorials/getting_started/">Getting Started with BVP solving in Julia »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Thursday 24 December 2026 04:10">Thursday 24 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+<span class="sgr36"><span class="sgr1">Info</span></span> Packages marked with <span class="sgr33">⌅</span> have new versions available but compatibility constraints restrict them from upgrading. To see why use `status --outdated -m`</code></pre></details><p>You can also download the <a href="https://github.com/SciML/BoundaryValueDiffEq.jl/tree/gh-pages/v5.25.2/assets/Manifest.toml">manifest</a> file and the <a href="https://github.com/SciML/BoundaryValueDiffEq.jl/tree/gh-pages/v5.25.2/assets/Project.toml">project</a> file.</p></article><nav class="docs-footer"><a class="docs-footer-nextpage" href="tutorials/getting_started/">Getting Started with BVP solving in Julia »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Friday 25 December 2026 17:58">Friday 25 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
