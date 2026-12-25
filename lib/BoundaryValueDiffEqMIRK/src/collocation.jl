@@ -80,8 +80,10 @@ end
             end
             tmpy[j] = (1 - v[r]) * yᵢ_state[j] + v[r] * yᵢ₊₁_state[j] + h * stage_sum
         end
+        # Controls are linear in time, so sample them at the stage abscissa `c`; `v` only
+        # weights the state values.
         for j in eachindex(tmpu)
-            tmpu[j] = (1 - v[r]) * yᵢ_control[j] + v[r] * yᵢ₊₁_control[j]
+            tmpu[j] = (1 - c[r]) * yᵢ_control[j] + c[r] * yᵢ₊₁_control[j]
         end
         f!(K[:, r], tmp, p, mesh[i] + c[r] * h)
     end

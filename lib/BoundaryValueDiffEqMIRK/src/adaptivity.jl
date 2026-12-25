@@ -9,6 +9,7 @@ After we construct an interpolant, we use interp_eval to evaluate it.
     τ = (t - mesh[i]) / dt
     w, _ = interp_weights(τ, cache.alg)
     sum_stages!(y, cache, w, i, dt)
+    __interpolate_controls!(y, cache, cache.y₀.u[i], cache.y₀.u[i + 1], τ)
     return y
 end
 
@@ -380,30 +381,33 @@ end
     w₂, w₂′ = interp_weights(T(1) - τ_star, alg)
 
     interp_setup!(cache)
+    nx = __state_variable_count(cache, cache.M)
 
     for i in 1:(length(mesh) - 1)
         dt = mesh_dt[i]
 
         z, z′ = sum_stages!(cache, w₁, w₁′, i)
+        __interpolate_controls!(z, cache, cache.y₀.u[i], cache.y₀.u[i + 1], τ_star)
         if iip
-            yᵢ₁ = cache.y[i].du
+            yᵢ₁ = cache.y[i].du[1:nx]
             f(yᵢ₁, z, cache.p, mesh[i] + τ_star * dt)
         else
             yᵢ₁ = f(z, cache.p, mesh[i] + τ_star * dt)
         end
-        __apply_mass_matrix!(z′, cache.mass_matrix)
-        yᵢ₁ .= (z′ .- yᵢ₁) ./ (abs.(yᵢ₁) .+ T(1))
+        __apply_mass_matrix!(z′[1:nx], cache.mass_matrix)
+        yᵢ₁ .= (z′[1:nx] .- yᵢ₁) ./ (abs.(yᵢ₁) .+ T(1))
         est₁ = maximum(abs, yᵢ₁)
 
         z, z′ = sum_stages!(cache, w₂, w₂′, i)
+        __interpolate_controls!(z, cache, cache.y₀.u[i], cache.y₀.u[i + 1], T(1) - τ_star)
         if iip
-            yᵢ₂ = cache.y[i + 1].du
+            yᵢ₂ = cache.y[i + 1].du[1:nx]
             f(yᵢ₂, z, cache.p, mesh[i] + (T(1) - τ_star) * dt)
         else
             yᵢ₂ = f(z, cache.p, mesh[i] + (T(1) - τ_star) * dt)
         end
-        __apply_mass_matrix!(z′, cache.mass_matrix)
-        yᵢ₂ .= (z′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
+        __apply_mass_matrix!(z′[1:nx], cache.mass_matrix)
+        yᵢ₂ .= (z′[1:nx] .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
         est₂ = maximum(abs, yᵢ₂)
 
         errors.u[i] .= est₁ > est₂ ? yᵢ₁ : yᵢ₂
@@ -428,30 +432,33 @@ end
     w₂, w₂′ = interp_weights(T(1) - τ_star, alg)
 
     interp_setup!(cache)
+    nx = __state_variable_count(cache, cache.M)
 
     for i in 1:(length(mesh) - 1)
         dt = mesh_dt[i]
 
         z, z′ = sum_stages!(cache, w₁, w₁′, i)
+        __interpolate_controls!(z, cache, cache.y₀.u[i], cache.y₀.u[i + 1], τ_star)
         if iip
-            yᵢ₁ = cache.y[i]
+            yᵢ₁ = cache.y[i][1:nx]
             f(yᵢ₁, z, cache.p, mesh[i] + τ_star * dt)
         else
             yᵢ₁ = f(z, cache.p, mesh[i] + τ_star * dt)
         end
-        __apply_mass_matrix!(z′, cache.mass_matrix)
-        yᵢ₁ .= (z′ .- yᵢ₁) ./ (abs.(yᵢ₁) .+ T(1))
+        __apply_mass_matrix!(z′[1:nx], cache.mass_matrix)
+        yᵢ₁ .= (z′[1:nx] .- yᵢ₁) ./ (abs.(yᵢ₁) .+ T(1))
         est₁ = maximum(abs, yᵢ₁)
 
         z, z′ = sum_stages!(cache, w₂, w₂′, i)
+        __interpolate_controls!(z, cache, cache.y₀.u[i], cache.y₀.u[i + 1], T(1) - τ_star)
         if iip
-            yᵢ₂ = cache.y[i + 1]
+            yᵢ₂ = cache.y[i + 1][1:nx]
             f(yᵢ₂, z, cache.p, mesh[i] + (T(1) - τ_star) * dt)
         else
             yᵢ₂ = f(z, cache.p, mesh[i] + (T(1) - τ_star) * dt)
         end
-        __apply_mass_matrix!(z′, cache.mass_matrix)
-        yᵢ₂ .= (z′ .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
+        __apply_mass_matrix!(z′[1:nx], cache.mass_matrix)
+        yᵢ₂ .= (z′[1:nx] .- yᵢ₂) ./ (abs.(yᵢ₂) .+ T(1))
         est₂ = maximum(abs, yᵢ₂)
 
         errors.u[i] .= est₁ > est₂ ? yᵢ₁ : yᵢ₂
@@ -597,11 +604,13 @@ end
     ) where {iip, T, use_both}
     (; stage, k_discrete, k_interp, fᵢ₂_cache) = cache
     (; s_star) = cache.ITU
+    nx = __state_variable_count(cache, length(z))
 
     fᵢ₂_cache .= zero(z)
-    __maybe_matmul!(fᵢ₂_cache, k_discrete[i].du[:, 1:stage], w[1:stage])
+    __maybe_matmul!(fᵢ₂_cache[1:nx], k_discrete[i].du[1:nx, 1:stage], w[1:stage])
     __maybe_matmul!(
-        fᵢ₂_cache, k_interp.u[i][:, 1:(s_star - stage)], w[(stage + 1):s_star], true, true
+        fᵢ₂_cache[1:nx], k_interp.u[i][1:nx, 1:(s_star - stage)],
+        w[(stage + 1):s_star], true, true
     )
     z .= fᵢ₂_cache .* dt .+ cache.y₀.u[i]
 
@@ -613,11 +622,13 @@ end
     ) where {iip, T, use_both}
     (; stage, k_discrete, k_interp, fᵢ₂_cache) = cache
     (; s_star) = cache.ITU
+    nx = __state_variable_count(cache, length(z))
 
     fᵢ₂_cache .= zero(z)
-    __maybe_matmul!(fᵢ₂_cache, k_discrete[i][:, 1:stage], w[1:stage])
+    __maybe_matmul!(fᵢ₂_cache[1:nx], k_discrete[i][1:nx, 1:stage], w[1:stage])
     __maybe_matmul!(
-        fᵢ₂_cache, k_interp.u[i][:, 1:(s_star - stage)], w[(stage + 1):s_star], true, true
+        fᵢ₂_cache[1:nx], k_interp.u[i][1:nx, 1:(s_star - stage)],
+        w[(stage + 1):s_star], true, true
     )
     z .= fᵢ₂_cache .* dt .+ cache.y₀.u[i]
 
@@ -631,16 +642,19 @@ end
     ) where {iip, T, use_both}
     (; stage, k_discrete, k_interp) = cache
     (; s_star) = cache.ITU
+    nx = __state_variable_count(cache, length(z))
 
     z .= zero(z)
-    __maybe_matmul!(z, k_discrete[i].du[:, 1:stage], w[1:stage])
+    __maybe_matmul!(z[1:nx], k_discrete[i].du[1:nx, 1:stage], w[1:stage])
     __maybe_matmul!(
-        z, k_interp.u[i][:, 1:(s_star - stage)], w[(stage + 1):s_star], true, true
+        z[1:nx], k_interp.u[i][1:nx, 1:(s_star - stage)],
+        w[(stage + 1):s_star], true, true
     )
     z′ .= zero(z′)
-    __maybe_matmul!(z′, k_discrete[i].du[:, 1:stage], w′[1:stage])
+    __maybe_matmul!(z′[1:nx], k_discrete[i].du[1:nx, 1:stage], w′[1:stage])
     __maybe_matmul!(
-        z′, k_interp.u[i][:, 1:(s_star - stage)], w′[(stage + 1):s_star], true, true
+        z′[1:nx], k_interp.u[i][1:nx, 1:(s_star - stage)],
+        w′[(stage + 1):s_star], true, true
     )
     z .= z .* dt .+ cache.y₀.u[i]
 
@@ -653,16 +667,19 @@ end
     ) where {iip, T, use_both}
     (; stage, k_discrete, k_interp) = cache
     (; s_star) = cache.ITU
+    nx = __state_variable_count(cache, length(z))
 
     z .= zero(z)
-    __maybe_matmul!(z, k_discrete[i][:, 1:stage], w[1:stage])
+    __maybe_matmul!(z[1:nx], k_discrete[i][1:nx, 1:stage], w[1:stage])
     __maybe_matmul!(
-        z, k_interp.u[i][:, 1:(s_star - stage)], w[(stage + 1):s_star], true, true
+        z[1:nx], k_interp.u[i][1:nx, 1:(s_star - stage)],
+        w[(stage + 1):s_star], true, true
     )
     z′ .= zero(z′)
-    __maybe_matmul!(z′, k_discrete[i][:, 1:stage], w′[1:stage])
+    __maybe_matmul!(z′[1:nx], k_discrete[i][1:nx, 1:stage], w′[1:stage])
     __maybe_matmul!(
-        z′, k_interp.u[i][:, 1:(s_star - stage)], w′[(stage + 1):s_star], true, true
+        z′[1:nx], k_interp.u[i][1:nx, 1:(s_star - stage)],
+        w′[(stage + 1):s_star], true, true
     )
     z .= z .* dt .+ cache.y₀.u[i]
 

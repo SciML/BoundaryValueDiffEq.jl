@@ -60,6 +60,15 @@ function SciMLBase.__init(
     iip = isinplace(prob)
     diffcache = __cache_trait(alg.jac_alg)
     @assert (iip || isnothing(alg.optimize)) "Out-of-place constraints don't allow optimization solvers "
+    if adaptive && !isnothing(alg.optimize) &&
+            controller isa Union{GlobalErrorControl, SequentialErrorControl, HybridErrorControl}
+        throw(
+            ArgumentError(
+                "$(nameof(typeof(controller))) is not yet supported with an optimization \
+                solver (`optimize`). Use `controller = DefectControl()` or `adaptive = false`."
+            )
+        )
+    end
 
     tune_parameters = haskey(prob.kwargs, :tune_parameters)
     if tune_parameters
@@ -172,11 +181,8 @@ function SciMLBase.__init(
             ]
         )
     end
-    new_stages = if !constraint
-        VectorOfArray([safe_similar(u0, N) for _ in 1:Nig])
-    else
-        VectorOfArray([safe_similar(u0, L_f_prototype) for _ in 1:Nig])
-    end
+    # Full length: these are arguments to `f`, which reads the controls too.
+    new_stages = VectorOfArray([safe_similar(u0, N) for _ in 1:Nig])
 
     # Transform the functions to handle non-vector inputs
     bcresid_prototype = __vec(bcresid_prototype)
