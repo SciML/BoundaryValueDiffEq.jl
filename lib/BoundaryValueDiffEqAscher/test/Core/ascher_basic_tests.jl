@@ -21,6 +21,40 @@ using Test
     )
 end
 
+@testset "Repeated solve! on an adaptive cache" begin
+    using BoundaryValueDiffEqAscher, SciMLBase
+    using LinearAlgebra: Diagonal
+    f(u, p, t) = [t^2, (u[2] - 1)^3 + (u[2] - 1)]
+    kwargs = (; mass_matrix = Diagonal([1.0, 0.0]))
+    standard = BVProblem(
+        BVPFunction(f, (u, p, t) -> [u(0.0)[1] - 2]; bcresid_prototype = zeros(1), kwargs...),
+        [2.0, 1.0], (0.0, 1.0); nlls = Val(false)
+    )
+    twopoint = TwoPointBVProblem(
+        BVPFunction(
+            f, ((u, p) -> [u[1] - 2], (u, p) -> Float64[]); twopoint = Val(true),
+            bcresid_prototype = (zeros(1), zeros(0)), kwargs...
+        ),
+        [2.0, 1.0], (0.0, 1.0); nlls = Val(false)
+    )
+    # Ascher1 is midpoint collocation, so the nodal values are midpoint-rule sums
+    midpoint_rule(mesh) = cumsum([2.0; diff(mesh) .* (mesh[1:(end - 1)] .+ diff(mesh) ./ 2) .^ 2])
+
+    @testset "$(nameof(typeof(prob.problem_type)))" for prob in (standard, twopoint)
+        alg = Ascher1(; nlsolve = NewtonRaphson())
+        cache = init(prob, alg; dt = 0.5, abstol = 1.0, nlsolve_kwargs = (; abstol = 1.0e-12))
+        # Each converged solve! leaves the cache on the halved error-estimation mesh
+        meshes = [collect(range(0.0, 1.0; length = n + 1)) for n in (2, 4, 8)]
+        sols = [solve!(cache) for _ in meshes]
+        for (sol, mesh) in zip(sols, meshes)
+            @test successful_retcode(sol)
+            @test sol.t == mesh
+            @test first.(sol.u) ≈ midpoint_rule(mesh)
+            @test all(u -> u[2] ≈ 1, sol.u)
+        end
+    end
+end
+
 # Standard test BVDAE problem from the URI M. ASCHER and RAYMOND J. SPITERI paper
 @testset "Test Ascher solver on example problem 1" begin
     using BoundaryValueDiffEqAscher, SciMLBase

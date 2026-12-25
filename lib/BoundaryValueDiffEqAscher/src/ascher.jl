@@ -180,6 +180,9 @@ function SciMLBase.solve!(cache::AscherCache{iip, T}) where {iip, T}
     (abstol, adaptive, _, _), _ = __split_kwargs(; cache.kwargs...)
     info::ReturnCode.T = ReturnCode.Success
 
+    # A previous solve! can leave the cache on its refined error-estimation mesh
+    __expand_cache_for_next_iter!(cache)
+
     # We do the first iteration outside the loop to preserve type-stability of the
     # `original` field of the solution
     z, y, info, error_norm = __perform_ascher_iteration(cache, abstol, adaptive)
