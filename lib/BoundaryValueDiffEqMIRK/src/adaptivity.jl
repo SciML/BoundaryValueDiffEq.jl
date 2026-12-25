@@ -28,8 +28,9 @@ Generate new mesh based on the defect or the global error.
     N = length(mesh)
     n = N - 1
 
-    safety_factor = T(1.3)
-    ρ = T(1.0)
+    R = real(T)
+    safety_factor = R(1.3)
+    ρ = R(1.0)
     Nsub_star = 0
     Nsub_star_ub = 4 * (N - 1)
     Nsub_star_lb = N ÷ 2
@@ -37,13 +38,13 @@ Generate new mesh based on the defect or the global error.
     info = ReturnCode.Success
 
     ŝ = [maximum(abs, d) for d in errors.u]  # Broadcasting breaks GPU Compilation
-    ŝ .= (ŝ ./ abstol) .^ (T(1) / (order + 1))
+    ŝ .= (ŝ ./ abstol) .^ (one(R) / (order + 1))
     r₁ = maximum(ŝ)
     r₂ = sum(ŝ)
     r₃ = r₂ / (N - 1)
 
     n_predict = round(Int, (safety_factor * r₂) + 1)
-    n_ = T(0.1) * n
+    n_ = R(0.1) * n
     n_predict = ifelse(abs((n_predict - n)) < n_, round(Int, n + n_), n_predict)
 
     if r₁ ≤ ρ * r₃
@@ -248,15 +249,15 @@ end
 Generate a new mesh based on the `ŝ`.
 """
 function redistribute!(
-        cache::MIRKCache{iip, T}, Nsub_star, ŝ, mesh, mesh_dt
-    ) where {iip, T}
+        cache::MIRKCache, Nsub_star, ŝ, mesh, mesh_dt
+    )
     N = length(mesh) - 1
     ζ = sum(ŝ .* mesh_dt) / Nsub_star
     k, i = 1, 0
     resize!(cache.mesh, Nsub_star + 1)
     cache.mesh[1] = mesh[1]
     t = mesh[1]
-    integral = T(0)
+    integral = zero(ζ)
     while k ≤ N
         next_piece = ŝ[k] * (mesh[k + 1] - t)
         _int_next = integral + next_piece
@@ -264,7 +265,7 @@ function redistribute!(
             cache.mesh[i + 2] = (ζ - integral) / ŝ[k] + t
             t = cache.mesh[i + 2]
             i += 1
-            integral = T(0)
+            integral = zero(ζ)
         else
             integral = _int_next
             t = mesh[k + 1]
