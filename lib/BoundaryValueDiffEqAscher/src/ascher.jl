@@ -192,7 +192,7 @@ function SciMLBase.solve!(cache::AscherCache{iip, T}) where {iip, T}
     u = [reshape(vcat(zᵢ, yᵢ), cache.state_shape) for (zᵢ, yᵢ) in zip(z, y)]
 
     return SciMLBase.build_solution(
-        cache.prob, cache.alg, cache.original_mesh, u;
+        cache.prob, cache.alg, copy(cache.original_mesh), u;
         interp = __ascher_interpolation(cache), retcode = info
     )
 end
@@ -230,6 +230,8 @@ function __perform_ascher_iteration(cache::AscherCache{iip, T}, abstol, adaptive
     # we construct a double mesh and solve the problem on halved mesh again to obtain the error estimation
     # since we got the previous convergence on the initial mesh, we utilize this as the initial guess for our next nonlinear solving
     if info == ReturnCode.Success
+        coarse_z = map(copy, cache.z)
+        coarse_y = map(copy, cache.y)
         z_fine, y_fine, dmz_fine = __sample_on_halved_mesh(cache)
         halve_mesh!(cache)
         __expand_cache_for_error!(cache)
@@ -239,6 +241,39 @@ function __perform_ascher_iteration(cache::AscherCache{iip, T}, abstol, adaptive
 
         _nlprob = __construct_nlproblem(cache)
         nlsol = solve(_nlprob, solve_alg; kwargs...)
+
+        retry_limit = length(cache.mesh_dt) <= cache.alg.max_num_subintervals ? 2 : 0
+        previous_residual = nothing
+        for retry in 1:retry_limit
+            (nlsol.retcode == ReturnCode.MaxIters && all(isfinite, nlsol.u)) || break
+
+            if nlsol isa SciMLBase.NonlinearSolution && !isnothing(nlsol.resid)
+                residual = norm(nlsol.resid, Inf)
+                isfinite(residual) || break
+                if retry == 2 && (isnothing(previous_residual) || !(residual < previous_residual))
+                    break
+                end
+                previous_residual = residual
+            elseif retry == 2
+                break
+            end
+
+            nlsol = solve(remake(_nlprob; u0 = nlsol.u), solve_alg; kwargs...)
+        end
+
+        if !SciMLBase.successful_retcode(nlsol)
+            resize!(cache.mesh, length(mesh))
+            copyto!(cache.mesh, mesh)
+            resize!(cache.mesh_dt, length(mesh_dt))
+            copyto!(cache.mesh_dt, mesh_dt)
+            resize!(cache.original_mesh, length(mesh))
+            copyto!(cache.original_mesh, mesh)
+            __expand_cache_for_error!(cache)
+            copyto!(cache.z, coarse_z)
+            copyto!(cache.y, coarse_y)
+            copyto!(cache.dmz, dmz)
+            return z, y, nlsol.retcode, error_norm
+        end
 
         __ascher_store_global!(cache, nlsol.u)
         error_norm = error_estimate!(cache)
