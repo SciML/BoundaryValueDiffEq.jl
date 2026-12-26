@@ -119,7 +119,7 @@ include("sparse_jacobians.jl")
     jac_alg = BVPJacobianAlgorithm(AutoForwardDiff(; chunksize = 2))
 
     if Preferences.@load_preference("PrecompileRadauIIa", true)
-        append!(algs, [RadauIIa5(; jac_alg)])
+        append!(algs, [RadauIIa5()])
     end
 
     @compile_workload begin

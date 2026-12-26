@@ -112,10 +112,10 @@ include("sparse_jacobians.jl")
 
     algs = []
 
-    jac_alg = BVPJacobianAlgorithm(AutoForwardDiff(; chunksize = 2))
-
+    # The default `BVPJacobianAlgorithm()` (sparse AD) is what `MIRK4()` uses in the
+    # documented workflows, so that is the path to precompile.
     if Preferences.@load_preference("PrecompileMIRK", true)
-        append!(algs, [MIRK2(; jac_alg), MIRK4(; jac_alg), MIRK6(; jac_alg)])
+        append!(algs, [MIRK4()])
     end
 
     @compile_workload begin
