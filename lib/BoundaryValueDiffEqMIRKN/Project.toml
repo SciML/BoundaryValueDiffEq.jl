@@ -1,7 +1,7 @@
 name = "BoundaryValueDiffEqMIRKN"
 uuid = "9255f1d6-53bf-473e-b6bd-23f1ff009da4"
 authors = ["Qingyu Qu <erikqqy123@gmail.com>"]
-version = "1.18.0"
+version = "1.18.1"
 
 [deps]
 ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
@@ -22,21 +22,21 @@ Setfield = "efcf1570-3423-57d1-acb7-fd33fddbac46"
 BoundaryValueDiffEqCore = {path = "../BoundaryValueDiffEqCore"}
 
 [compat]
-ADTypes = "1.14"
-BoundaryValueDiffEqCore = "2.8.4"
+ADTypes = "1.22"
+BoundaryValueDiffEqCore = "2.9.0"
+SafeTestsets = "0.1.0"
 ConcreteStructs = "0.2.3"
 DiffEqDevTools = "3"
-DifferentiationInterface = "0.7.15"
+DifferentiationInterface = "0.7.18"
 FastClosures = "0.3.2"
-ForwardDiff = "1"
-KernelAbstractions = "0.9"
+ForwardDiff = "1.4"
+KernelAbstractions = "0.9.41"
 LinearAlgebra = "1.10"
 LinearSolve = "4.2, 5"
 PreallocationTools = "1.7.1"
-Preferences = "1.4"
+Preferences = "1.5"
 Random = "1.10"
-RecursiveArrayTools = "4"
-SafeTestsets = "0.1.0"
+RecursiveArrayTools = "4.3"
 SciMLBase = "3.30"
 SciMLTesting = "2.4"
 Setfield = "1.1.1"
