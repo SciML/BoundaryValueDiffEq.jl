@@ -47,7 +47,7 @@ For the list of available solvers, please refer to the [DifferentialEquations.jl
 
 Precompilation can be controlled via `Preferences.jl`
 
-  - `PrecompileMIRK` -- Precompile the MIRK2 - MIRK6 algorithms (default: `true`).
+  - `PrecompileMIRK` -- Precompile `MIRK4()` with the default `BVPJacobianAlgorithm()` (default: `true`).
   - `PrecompileShooting` -- Precompile the single shooting algorithms (default: `true`).
   - `PrecompileMultipleShooting` -- Precompile the multiple shooting algorithms (default: `true`).
   - `PrecompileMIRKNLLS` -- Precompile the MIRK2 - MIRK6 algorithms for under-determined and over-determined BVPs (default: `false`).
