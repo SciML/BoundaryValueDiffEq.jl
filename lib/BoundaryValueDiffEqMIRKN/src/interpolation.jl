@@ -112,6 +112,7 @@ end
 
 function (id::MIRKNDeviceInterpolation)(t::Number, idxs, ::Type{Val{D}}, p, continuity::Symbol = :left) where {D}
     D in (0, 1) || throw(ArgumentError("MIRKN linear interpolation supports derivative orders zero and one."))
+    continuity in (:left, :right) || throw(ArgumentError(lazy"MIRKN continuity must be :left or :right, got $(continuity)."))
     n = size(id.y, 1)
     if idxs isa Integer
         1 <= idxs <= n || throw(BoundsError(Base.OneTo(n), idxs))

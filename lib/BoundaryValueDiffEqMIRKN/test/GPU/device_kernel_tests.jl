@@ -149,4 +149,5 @@ end
     @test sol(0.5, Val{1}; idxs = 1, continuity = :right) ≈ 1.25 atol = 1.0e-12
     @test sol(0.0, Val{1}; idxs = 1, continuity = :left) ≈ 0.25 atol = 1.0e-12
     @test sol(1.0, Val{1}; idxs = 1, continuity = :right) ≈ 1.75 atol = 1.0e-12
+    @test_throws ArgumentError sol(0.5, Val{1}; idxs = 1, continuity = :bogus)
 end

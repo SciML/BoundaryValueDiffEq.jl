@@ -941,7 +941,7 @@ end
 
 Return `(mass_matrix * (yᵢ₊₁ - yᵢ))[j]`, the `j`-th entry of the mass-matrix-weighted mesh
 difference, for MIRK residuals where the stage values store `f` evaluations rather than
-slopes. For `UniformScaling` this is `yᵢ₊₁[j] - yᵢ[j]`; rows beyond the extent of
+slopes. For `UniformScaling` this is `mass_matrix.λ * (yᵢ₊₁[j] - yᵢ[j])`; rows beyond the extent of
 `mass_matrix` are treated as identity rows (see [`__mass_stage_entry`](@ref)).
 """
 @inline function __mass_mesh_entry(mass_matrix::UniformScaling, yᵢ₊₁, yᵢ, j)
