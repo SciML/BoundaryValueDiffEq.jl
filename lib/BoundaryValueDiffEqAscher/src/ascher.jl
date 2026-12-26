@@ -407,33 +407,6 @@ function __append_similar!(x::AbstractVector{<:AbstractArray{T}}, n) where {T <:
     return x
 end
 
-function __append_similar(x::AbstractVector{T}, n) where {T}
-    N = n - length(x)
-    N == 0 && return x
-    N < 0 && throw(ArgumentError("Cannot append a negative number of elements"))
-    append!(x, [zero(last(x)) for _ in 1:N])
-    return deepcopy(x)
-end
-
-function __append_similar(x::AbstractVector{<:AbstractArray{T}}, n) where {
-        T <:
-        AbstractArray,
-    }
-    N = n - length(x)
-    N == 0 && return x
-    N < 0 && throw(ArgumentError("Cannot append a negative number of elements"))
-    append!(x, [zero.(last(x)) for _ in 1:N])
-    return deepcopy(x)
-end
-
-function __append_similar(x::AbstractVector{<:AbstractArray{T}}, n) where {T <: Real}
-    N = n - length(x)
-    N == 0 && return x
-    N < 0 && throw(ArgumentError("Cannot append a negative number of elements"))
-    append!(x, [zero(last(x)) for _ in 1:N])
-    return deepcopy(x)
-end
-
 __construct_nlproblem(cache::AscherCache) = __construct_nlproblem(cache, cache.pt)
 
 __construct_nlproblem(cache::AscherCache, ::StandardBVProblem) = __construct_ascher_global_nlproblem(cache)
