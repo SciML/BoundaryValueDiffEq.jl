@@ -110,7 +110,7 @@ include("sparse_jacobians.jl")
 
     algs = []
 
-    if Preferences.@load_preference("PrecompileMultipleShooting", true)
+    if Preferences.@load_preference("PrecompileMultipleShooting", false)
         append!(algs, [MultipleShooting(5, Tsit5(); jac_alg)])
     end
 

@@ -131,7 +131,7 @@ include("sparse_jacobians.jl")
 
     algs = []
 
-    if Preferences.@load_preference("PrecompileLobattoIIIa", true)
+    if Preferences.@load_preference("PrecompileLobattoIIIa", false)
         append!(algs, [LobattoIIIa5(; jac_alg)])
     end
 
@@ -144,7 +144,7 @@ include("sparse_jacobians.jl")
 
     algs = []
 
-    if Preferences.@load_preference("PrecompileLobattoIIIb", true)
+    if Preferences.@load_preference("PrecompileLobattoIIIb", false)
         append!(algs, [LobattoIIIb5(; jac_alg)])
     end
 
@@ -157,7 +157,7 @@ include("sparse_jacobians.jl")
 
     algs = []
 
-    if Preferences.@load_preference("PrecompileLobattoIIIc", true)
+    if Preferences.@load_preference("PrecompileLobattoIIIc", false)
         append!(algs, [LobattoIIIc5(; jac_alg)])
     end
 
