@@ -537,7 +537,7 @@ function SciMLBase.solve!(
     interpolation = __build_interpolation(cache, u)
 
     odesol = SciMLBase.build_solution(
-        prob, cache.alg, cache.mesh, u; interp = interpolation, retcode = info
+        prob, cache.alg, cache.mesh, u; dense = true, interp = interpolation, retcode = info
     )
     return __build_solution(prob, odesol, sol_nlprob)
 end
@@ -582,7 +582,7 @@ function SciMLBase.solve!(
     interpolation = __build_interpolation(cache, u.u)
 
     odesol = SciMLBase.build_solution(
-        prob, cache.alg, cache.mesh, u.u; interp = interpolation, retcode = info
+        prob, cache.alg, cache.mesh, u.u; dense = true, interp = interpolation, retcode = info
     )
     return __build_solution(prob, odesol, sol_nlprob)
 end
