@@ -189,7 +189,7 @@ function FIRK_nlsolve!(res, K, p_nlsolve, f!, TU::FIRKTableau{true}, p_f!, mass_
 
     for r in 1:s
         @. tmp1 = T.(yᵢ)
-        __maybe_matmul!(tmp1, K, a[:, r], h, T(1))
+        __maybe_matmul!(tmp1, K, @view(a[:, r]), h, T(1))
 
         f!(@view(res[:, r]), tmp1, p_f!, mesh_i + c[r] * h)
         @views __subtract_mass_stage!(res[:, r], mass_matrix, K[:, r], tmp2)
@@ -210,7 +210,7 @@ function FIRK_nlsolve(K, p_nlsolve, f!, TU::FIRKTableau{true}, p_f!, mass_matrix
 
     for r in 1:s
         @. tmp1 = yᵢ
-        __maybe_matmul!(tmp1, K, a[:, r], h, T(1))
+        __maybe_matmul!(tmp1, K, @view(a[:, r]), h, T(1))
         @views res[:, r] = f!(tmp1, p_f!, mesh_i + c[r] * h)
         @views __subtract_mass_stage!(res[:, r], mass_matrix, K[:, r], tmp2)
     end
