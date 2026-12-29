@@ -604,13 +604,13 @@ function __perform_firk_iteration(cache::Union{FIRKCacheExpand, FIRKCacheNested}
 
     info::ReturnCode.T = sol_nlprob.retcode
 
-    if info == ReturnCode.Success # Nonlinear Solve was successful
+    if SciMLBase.successful_retcode(info) # Nonlinear Solve was successful
         defect_norm = defect_estimate!(cache)
         # The defect is greater than 10%, the solution is not acceptable
         defect_norm > cache.alg.defect_threshold && (info = ReturnCode.Failure)
     end
 
-    if info == ReturnCode.Success # Nonlinear Solve Successful and defect norm is acceptable
+    if SciMLBase.successful_retcode(info) # Nonlinear Solve Successful and defect norm is acceptable
         if defect_norm > abstol
             # We construct a new mesh to equidistribute the defect
             mesh, mesh_dt, _, info = mesh_selector!(cache)
