@@ -15,7 +15,6 @@ using ODEInterface: bvpsol
 using ODEInterface: colnew
 
 using FastClosures: @closure
-using FiniteDiff: FiniteDiff
 using ForwardDiff: ForwardDiff
 
 #------
@@ -270,6 +269,67 @@ end
 #-------
 # COLNEW
 #-------
+function colnew_perturbed_residual(f, z)
+    try
+        return f(z)
+    catch err
+        err isa DomainError || rethrow()
+        return NaN
+    end
+end
+
+function colnew_boundary_row!(row, f, z, linear)
+    value = f(z)
+    isfinite(value) || throw(DomainError(value, "COLNEW boundary residual must be finite"))
+    if value isa eltype(z)
+        residual = [value]
+        residual! = (out, x) -> begin
+            try
+                out[1] = f(x)
+            catch err
+                dual_arg = a -> a isa eltype(x) || a isa AbstractArray{eltype(x)}
+                err isa MethodError && any(dual_arg, err.args) || rethrow()
+                out[1] = NaN
+            end
+            return nothing
+        end
+        ForwardDiff.jacobian!(reshape(row, 1, :), residual!, residual, z)
+        isfinite(only(residual)) && all(isfinite, row) && return nothing
+    end
+
+    trial = copy(z)
+    precision = max(eps(float(one(value))), eps(eltype(z)))
+    relative_step = cbrt(precision)
+    for j in eachindex(z)
+        zj = z[j]
+        isfinite(zj) || throw(DomainError(zj, "COLNEW boundary state must be finite"))
+        scale = max(one(zj), abs(zj))
+        # An affine residual permits a large step to resolve a large offset.
+        step = linear ? max(scale, abs(value)) : relative_step * scale
+        slope = oftype(zj, NaN)
+        while step >= precision * scale
+            plus, minus = zj + step, zj - step
+            trial[j] = plus
+            upper = isfinite(plus) ? colnew_perturbed_residual(f, trial) : NaN
+            trial[j] = minus
+            lower = isfinite(minus) ? colnew_perturbed_residual(f, trial) : NaN
+            if isfinite(upper) && isfinite(lower)
+                slope = (upper - lower) / (plus - minus)
+                break
+            elseif isfinite(upper)
+                isfinite(slope) || (slope = (upper - value) / (plus - zj))
+            elseif isfinite(lower)
+                isfinite(slope) || (slope = (value - lower) / (zj - minus))
+            end
+            step /= 2
+        end
+        isfinite(slope) || throw(DomainError(zj, "COLNEW could not differentiate the boundary residual"))
+        row[j] = slope
+        trial[j] = zj
+    end
+    return nothing
+end
+
 function SciMLBase.__solve(
         prob::BVProblem, alg::COLNEW; maxiters = 1000,
         reltol = 1.0e-3, dt = 0.0, verbose = true, kwargs...
@@ -319,30 +379,30 @@ function SciMLBase.__solve(
     end
     Drhs = @closure (t, u, df) -> jac(df, u, prob.p, t)
 
-    if prob.problem_type isa TwoPointBVProblem
+    twopoint = prob.problem_type isa TwoPointBVProblem
+    linear = alg.bvpclass == 0
+    if twopoint
+        samples = __flatten_initial_guess(prob.u0)
+        T = eltype(samples === nothing ? u0_ : samples)
         bcresid_prototype, _ = __get_bcresid_prototype(prob.problem_type, prob, u0_)
         n_bc_a, n_bc_b = length.(bcresid_prototype)
         zeta = vcat(fill(t₀, n_bc_a), fill(t₁, n_bc_b))
         residual = if iip
-            @closure (endpoint, row, z) -> begin
-                r = similar(bcresid_prototype[endpoint], eltype(z))
+            @closure (endpoint, row, z, buffer_type) -> begin
+                r = zeros(buffer_type, length(bcresid_prototype[endpoint]))
                 prob.f.bc[endpoint](r, z, prob.p)
                 return r[row]
             end
         else
-            @closure (endpoint, row, z) -> prob.f.bc[endpoint](z, prob.p)[row]
+            @closure (endpoint, row, z, _) -> prob.f.bc[endpoint](z, prob.p)[row]
         end
-        condition = @closure (i, z) -> begin
-            return i <= n_bc_a ? residual(1, i, z) : residual(2, i - n_bc_a, z)
+        condition = @closure (i, z, buffer_type) -> begin
+            return i <= n_bc_a ? residual(1, i, z, buffer_type) : residual(2, i - n_bc_a, z, buffer_type)
         end
-        bc = @closure (i, z, r) -> (r[1] = condition(i, z))
+        bc = @closure (i, z, r) -> (r[1] = condition(i, z, T))
         Dbc = (i, z, row) -> begin
-            # Endpoint callbacks may require Float64 buffers even when the ODE accepts duals.
-            row! = (r, x) -> (r[1] = condition(i, x))
-            FiniteDiff.finite_difference_jacobian!(
-                reshape(row, 1, :), row!, z, Val(:central), eltype(z), zeros(eltype(z), 1)
-            )
-            return nothing
+            f = x -> condition(i, x, eltype(x) === eltype(z) ? T : eltype(x))
+            return colnew_boundary_row!(row, f, z, linear)
         end
         fixed_points = nothing
     else
@@ -369,13 +429,14 @@ function SciMLBase.__solve(
         )
     end
 
-    guess = if alg.bvpclass != 0 && prob.problem_type isa TwoPointBVProblem
-        samples = __flatten_initial_guess(prob.u0)
+    guess = if !linear && twopoint
         values! = if samples === nothing
             @closure (t, z) -> (z .= vec(__initial_guess(prob.u0, prob.p, t)))
         elseif n > 1
             @closure (t, z) -> begin
-                i = clamp(searchsortedlast(mesh, t), 1, n - 1)
+                i = searchsortedlast(mesh, t)
+                i == 0 && return @views z .= samples[:, 1]
+                (i == n || t == mesh[i]) && return @views z .= samples[:, i]
                 fraction = (t - mesh[i]) / (mesh[i + 1] - mesh[i])
                 @views z .= (1 - fraction) .* samples[:, i] .+ fraction .* samples[:, i + 1]
             end
@@ -419,6 +480,17 @@ function SciMLBase.__solve(
         )
     end
 
+    successful = retcode > 0
+    if successful && linear && twopoint
+        left, right = evalSolution(sol, t₀), evalSolution(sol, t₁)
+        origin = zero(left)
+        successful = all(eachindex(zeta)) do i
+            value = condition(i, i <= n_bc_a ? left : right, T)
+            offset = condition(i, origin, T)
+            tolerance = max(reltol, eps(float(one(value))))
+            return isfinite(value) && isfinite(offset) && abs(value) <= tolerance * max(1, abs(offset))
+        end
+    end
     evalsol = evalSolution(sol, mesh)
     destats = SciMLBase.DEStats(
         stats["no_rhs_calls"], 0, 0, 0, stats["no_jac_calls"], 0, 0, 0, 0, 0, 0, 0, 0
@@ -426,7 +498,7 @@ function SciMLBase.__solve(
 
     return SciMLBase.build_solution(
         prob, alg, mesh, collect(Vector{eltype(evalsol)}, eachrow(evalsol));
-        retcode = retcode > 0 ? ReturnCode.Success : ReturnCode.Failure,
+        retcode = successful ? ReturnCode.Success : ReturnCode.Failure,
         stats = destats, original = (sol, retcode, stats)
     )
 end

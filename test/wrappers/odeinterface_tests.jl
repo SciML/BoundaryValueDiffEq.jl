@@ -182,6 +182,87 @@ end
     @test error < 1.0e-8
 end
 
+@testset "COLNEW linear boundary accuracy" begin
+    rhs!(du, u, p, t) = fill!(du, 0)
+    left!(r, u, p) = (r[1] = u[1] - p)
+    real_left!(r::Vector{Float64}, u::Vector{Float64}, p) = left!(r, u, p)
+    right!(r, u, p) = (r[1] = u[2])
+    target = 1.0e8
+    for bc in (left!, real_left!)
+        prob = TwoPointBVProblem(
+            rhs!, (bc, right!), zeros(2), (0.0, 1.0), target;
+            bcresid_prototype = (zeros(1), zeros(1))
+        )
+        sol = solve(prob, COLNEW(; bvpclass = 0); dt = 0.25, reltol = 1.0e-8)
+        @test SciMLBase.successful_retcode(sol)
+        @test maximum(u -> maximum(abs, u - [target, 0.0]), sol.u) <= 1
+        @test abs(sol.u[1][1] - target) <= 1
+        @test abs(sol.u[end][2]) <= 1
+    end
+end
+
+@testset "COLNEW Float32 endpoint residual buffers" begin
+    rhs!(du, u, p, t) = fill!(du, 0)
+    left!(r::Vector{Float32}, u::Vector{Float64}, p) = (r[1] = u[1] - 1)
+    right!(r::Vector{Float32}, u::Vector{Float64}, p) = (r[1] = u[2] - 2)
+    for T in (Float32, Float64)
+        prob = TwoPointBVProblem(
+            rhs!, (left!, right!), zeros(Float32, 2), (0.0, 1.0);
+            bcresid_prototype = (zeros(T, 1), zeros(T, 1))
+        )
+        sol = solve(prob, COLNEW(); dt = 0.25, reltol = 1.0e-8)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(u -> maximum(abs, u - [1.0, 2.0]) <= 1.0e-7, sol.u)
+    end
+end
+
+@testset "COLNEW boundary callback domain" begin
+    rhs!(du, u, p, t) = fill!(du, 0)
+    left!(r, u, p) = (r[1] = u[1] - p + sqrt(u[2] + 1.0e-8) - 1.0e-4)
+    real_left!(r::Vector{Float64}, u::Vector{Float64}, p) = left!(r, u, p)
+    right!(r, u, p) = (r[1] = u[2])
+    for bc in (left!, real_left!)
+        prob = TwoPointBVProblem(
+            rhs!, (bc, right!), zeros(2), (0.0, 1.0), 2.0;
+            bcresid_prototype = (zeros(1), zeros(1))
+        )
+        sol = solve(prob, COLNEW(); dt = 0.25, reltol = 1.0e-8)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(u -> maximum(abs, u - [2.0, 0.0]) <= 1.0e-8, sol.u)
+    end
+end
+
+@testset "COLNEW repeated final guess time" begin
+    rhs!(du, u, p, t) = fill!(du, 0)
+    left!(r, u, p) = (r[1] = u[1] - 1)
+    right!(r, u, p) = (r[1] = u[2])
+    times = [0.0, 1.0, 1.0]
+    guess = DiffEqArray([zeros(2) for _ in times], copy(times))
+    prob = TwoPointBVProblem(
+        rhs!, (left!, right!), guess, (0.0, 1.0);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    sol = solve(prob, COLNEW(); dt = 0.25, reltol = 1.0e-8, verbose = false)
+    @test SciMLBase.successful_retcode(sol)
+    @test all(u -> maximum(abs, u - [1.0, 0.0]) <= 1.0e-8, sol.u)
+    @test sol.t == guess.t == times
+    @test guess.u == [zeros(2) for _ in times]
+end
+
+@testset "COLNEW boundary derivative evaluation" begin
+    ext = Base.get_extension(BoundaryValueDiffEq, :BoundaryValueDiffEqODEInterfaceExt)
+    shifted_root(z) = z[1] + sqrt(z[2] + 1.0e-8)
+    restricted(z::Vector{Float64}) = z[2] >= 0 ? z[1] + 2z[2] : NaN
+    z = zeros(2)
+    row = similar(z)
+    ext.colnew_boundary_row!(row, shifted_root, z, false)
+    @test row ≈ [1.0, 5000.0]
+    ext.colnew_boundary_row!(row, restricted, z, false)
+    @test row ≈ [1.0, 2.0]
+    @test z == zeros(2)
+    @test_throws DomainError ext.colnew_boundary_row!(row, shifted_root, [0.0, -1.0], false)
+end
+
 @testset "COLNEW for multi-points BVP" begin
     using ODEInterface, RecursiveArrayTools
 
