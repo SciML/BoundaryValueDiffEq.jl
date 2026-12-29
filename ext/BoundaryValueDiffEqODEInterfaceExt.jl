@@ -482,12 +482,18 @@ function SciMLBase.__solve(
 
     successful = retcode > 0
     if successful && linear && twopoint
+        # Component tolerances control the state error, while boundary rows may couple components.
+        if reltol isa Number
+            boundary_reltol = reltol
+        else
+            boundary_reltol = minimum(Iterators.filter(!isnan, convert(Vector{Float64}, reltol)))
+        end
         left, right = evalSolution(sol, t₀), evalSolution(sol, t₁)
         origin = zero(left)
         successful = all(eachindex(zeta)) do i
             value = condition(i, i <= n_bc_a ? left : right, T)
             offset = condition(i, origin, T)
-            tolerance = max(reltol, eps(float(one(value))))
+            tolerance = max(boundary_reltol, eps(float(one(value))))
             return isfinite(value) && isfinite(offset) && abs(value) <= tolerance * max(1, abs(offset))
         end
     end

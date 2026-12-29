@@ -201,6 +201,23 @@ end
     end
 end
 
+@testset "COLNEW linear component tolerances" begin
+    rhs!(du, u, p, t) = fill!(du, 0)
+    left!(r, u, p) = (r[1] = u[1] - 1)
+    right!(r, u, p) = (r[1] = u[2] - 2)
+    prob = TwoPointBVProblem(
+        rhs!, (left!, right!), zeros(2), (0.0, 1.0);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    for reltol in (1.0e-8, [1.0e-8, 1.0e-6], [1.0e-8, NaN])
+        @testset "reltol = $reltol" begin
+            sol = solve(prob, COLNEW(; bvpclass = 0); dt = 0.25, reltol, verbose = false)
+            @test SciMLBase.successful_retcode(sol)
+            @test all(u -> maximum(abs, u - [1.0, 2.0]) <= 1.0e-8, sol.u)
+        end
+    end
+end
+
 @testset "COLNEW Float32 endpoint residual buffers" begin
     rhs!(du, u, p, t) = fill!(du, 0)
     left!(r::Vector{Float32}, u::Vector{Float64}, p) = (r[1] = u[1] - 1)
