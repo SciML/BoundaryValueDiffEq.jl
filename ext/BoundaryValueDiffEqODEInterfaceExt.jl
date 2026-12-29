@@ -15,6 +15,7 @@ using ODEInterface: bvpsol
 using ODEInterface: colnew
 
 using FastClosures: @closure
+using FiniteDiff: FiniteDiff
 using ForwardDiff: ForwardDiff
 
 #------
@@ -279,28 +280,9 @@ function SciMLBase.__solve(
 
     t₀, t₁ = prob.tspan
     u0_ = __extract_u0(prob.u0, prob.p, t₀)
-    u0_size = size(u0_)
     n = __initial_guess_length(prob.u0)
-
-    u0 = __flatten_initial_guess(prob.u0)
     mesh = __extract_mesh(prob.u0, t₀, t₁, ifelse(n == -1, dt, n - 1))
-    if u0 === nothing
-        # initial_guess function was provided
-        u0 = mapreduce(@closure(t -> vec(__initial_guess(prob.u0, prob.p, t))), hcat, mesh)
-    end
-
     no_odes = length(u0_)
-
-    # has_initial_guess = prob.u0 isa AbstractVector{<:AbstractArray}
-    # dt ≤ 0 && throw(ArgumentError("dt must be positive"))
-    # no_odes, n, u0 = if has_initial_guess
-    #     length(first(prob.u0)), (length(prob.u0) - 1), reduce(hcat, prob.u0)
-    # else
-    #     length(prob.u0), Int(cld((prob.tspan[2] - prob.tspan[1]), dt)), prob.u0
-    # end
-
-    T = eltype(u0)
-    # mesh = collect(range(prob.tspan[1], stop = prob.tspan[2], length = n + 1))
     orders = ones(Int, no_odes)
     _tspan = [prob.tspan[1], prob.tspan[2]]
     iip = SciMLBase.isinplace(prob)
@@ -330,48 +312,37 @@ function SciMLBase.__solve(
                 return
             end
         end
-    else
+    elseif iip
         jac = prob.f.jac
+    else
+        jac = @closure (df, u, p, t) -> (df .= prob.f.jac(u, p, t))
     end
     Drhs = @closure (t, u, df) -> jac(df, u, prob.p, t)
 
-    bcresid_prototype, _ = __get_bcresid_prototype(prob.problem_type, prob, u0)
-
     if prob.problem_type isa TwoPointBVProblem
-        n_bc_a = length(first(bcresid_prototype))
-        n_bc_b = length(last(bcresid_prototype))
-        zeta = vcat(fill(first(prob.tspan), n_bc_a), fill(last(prob.tspan), n_bc_b))
-        bc = @closure (i, z, resid) -> begin
-            tmpa = copy(z)
-            tmpb = copy(z)
-            tmp_resid_a = zeros(T, n_bc_a)
-            tmp_resid_b = zeros(T, n_bc_b)
-            prob.f.bc[1](tmp_resid_a, tmpa, prob.p)
-            prob.f.bc[2](tmp_resid_b, tmpb, prob.p)
-
-            for j in 1:n_bc_a
-                if i == j
-                    resid[1] = tmp_resid_a[j]
-                end
+        bcresid_prototype, _ = __get_bcresid_prototype(prob.problem_type, prob, u0_)
+        n_bc_a, n_bc_b = length.(bcresid_prototype)
+        zeta = vcat(fill(t₀, n_bc_a), fill(t₁, n_bc_b))
+        residual = if iip
+            @closure (endpoint, row, z) -> begin
+                r = similar(bcresid_prototype[endpoint], eltype(z))
+                prob.f.bc[endpoint](r, z, prob.p)
+                return r[row]
             end
-            for j in 1:n_bc_b
-                if i == (j + n_bc_a)
-                    resid[1] = tmp_resid_b[j]
-                end
-            end
+        else
+            @closure (endpoint, row, z) -> prob.f.bc[endpoint](z, prob.p)[row]
         end
-
-        Dbc = @closure (i, z, dbc) -> begin
-            for j in 1:n_bc_a
-                if i == j
-                    dbc[i] = 1.0
-                end
-            end
-            for j in 1:n_bc_b
-                if i == (j + n_bc_a)
-                    dbc[i] = 1.0
-                end
-            end
+        condition = @closure (i, z) -> begin
+            return i <= n_bc_a ? residual(1, i, z) : residual(2, i - n_bc_a, z)
+        end
+        bc = @closure (i, z, r) -> (r[1] = condition(i, z))
+        Dbc = (i, z, row) -> begin
+            # Endpoint callbacks may require Float64 buffers even when the ODE accepts duals.
+            row! = (r, x) -> (r[1] = condition(i, x))
+            FiniteDiff.finite_difference_jacobian!(
+                reshape(row, 1, :), row!, z, Val(:central), eltype(z), zeros(eltype(z), 1)
+            )
+            return nothing
         end
         fixed_points = nothing
     else
@@ -398,7 +369,29 @@ function SciMLBase.__solve(
         )
     end
 
-    sol, retcode, stats = colnew(_tspan, orders, zeta, rhs, Drhs, bc, Dbc, nothing, opt)
+    guess = if alg.bvpclass != 0 && prob.problem_type isa TwoPointBVProblem
+        samples = __flatten_initial_guess(prob.u0)
+        values! = if samples === nothing
+            @closure (t, z) -> (z .= vec(__initial_guess(prob.u0, prob.p, t)))
+        elseif n > 1
+            @closure (t, z) -> begin
+                i = clamp(searchsortedlast(mesh, t), 1, n - 1)
+                fraction = (t - mesh[i]) / (mesh[i + 1] - mesh[i])
+                @views z .= (1 - fraction) .* samples[:, i] .+ fraction .* samples[:, i + 1]
+            end
+        else
+            @closure (t, z) -> (z .= vec(u0_))
+        end
+        @closure (t, z, dmx) -> begin
+            values!(t, z)
+            # All equations are first order, so the RHS supplies the derivative guess.
+            rhs(t, z, dmx)
+            return nothing
+        end
+    else
+        nothing
+    end
+    sol, retcode, stats = colnew(_tspan, orders, zeta, rhs, Drhs, bc, Dbc, guess, opt)
 
     if retcode == 0
         @SciMLMessage(

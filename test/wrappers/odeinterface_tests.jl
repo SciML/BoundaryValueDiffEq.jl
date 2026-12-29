@@ -122,6 +122,66 @@ end
     @test SciMLBase.successful_retcode(sol_colnew)
 end
 
+@testset "COLNEW endpoint residuals and Jacobian rows" begin
+    rhs(u, p, t) = [one(eltype(u)), zero(eltype(u)), -one(eltype(u))]
+    rhs!(du, u, p, t) = (du .= rhs(u, p, t))
+    left(u, p) = [u[2] + u[2]^3 - 10, u[3] + u[1] - 4]
+    right(u, p) = [u[1] + u[1]^3 - 10]
+    left!(r, u, p) = (r .= left(u, p))
+    right!(r, u, p) = (r .= right(u, p))
+    analytic_jac(u, p, t) = zeros(eltype(u), 3, 3)
+    tspan = (0.0, 1.0)
+    inplace = BVPFunction(
+        rhs!, (left!, right!); twopoint = Val(true),
+        bcresid_prototype = (zeros(2), zeros(1))
+    )
+    outofplace = BVPFunction(rhs, (left, right); twopoint = Val(true))
+    outofplace_with_jac = BVPFunction(rhs, (left, right); twopoint = Val(true), jac = analytic_jac)
+    for fun in (inplace, outofplace, outofplace_with_jac)
+        prob = TwoPointBVProblem(fun, zeros(3), tspan)
+        sol = solve(prob, COLNEW(); dt = 0.25, reltol = 1.0e-8, verbose = false)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(isapprox(u, [1 + t, 2, 3 - t]; atol = 1.0e-8) for (u, t) in zip(sol.u, sol.t))
+    end
+end
+
+@testset "COLNEW initial guess" begin
+    rhs!(du, u, p, t) = (du[1] = 0)
+    left!(r, u, p) = nothing
+    right!(r, u, p) = (r[1] = u[1]^2 - 1)
+    fun = BVPFunction(
+        rhs!, (left!, right!); twopoint = Val(true),
+        bcresid_prototype = (zeros(0), zeros(1))
+    )
+    tspan = (0.0, 1.0)
+    guess_times = Float64[]
+    function functional_guess(p, t)
+        push!(guess_times, t)
+        return [p + t / 4]
+    end
+    for (guess, root) in (([1.0], 1.0), (functional_guess, 1.0), ([[0.0], [-0.5], [-1.0]], -1.0))
+        prob = TwoPointBVProblem(fun, guess, tspan, 1.0; nlls = false)
+        sol = solve(prob, COLNEW(); dt = 0.25, reltol = 1.0e-8, verbose = false)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(isapprox(only(u), root; atol = 1.0e-8) for u in sol.u)
+    end
+    @test any(t -> 0 < t < 1 && !isinteger(4t), guess_times)
+end
+
+@testset "COLNEW Float64-only endpoint callbacks" begin
+    f!(du, u, p, t) = (du[1] = u[2]; du[2] = 0; nothing)
+    bca!(r::Vector{Float64}, u::Vector{Float64}, p) = (r[1] = u[1] - 1; nothing)
+    bcb!(r::Vector{Float64}, u::Vector{Float64}, p) = (r[1] = u[2] - 2; nothing)
+    prob = TwoPointBVProblem(
+        f!, (bca!, bcb!), [0.5, 1.0], (0.0, 1.0);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    sol = solve(prob, COLNEW(); dt = 0.1, reltol = 1.0e-8)
+    @test SciMLBase.successful_retcode(sol)
+    error = maximum(maximum(abs, u - [1 + 2t, 2.0]) for (t, u) in zip(sol.t, sol.u))
+    @test error < 1.0e-8
+end
+
 @testset "COLNEW for multi-points BVP" begin
     using ODEInterface, RecursiveArrayTools
 
