@@ -172,11 +172,8 @@ function SciMLBase.__init(
             ]
         )
     end
-    new_stages = if !constraint
-        VectorOfArray([safe_similar(u0, N) for _ in 1:Nig])
-    else
-        VectorOfArray([safe_similar(u0, L_f_prototype) for _ in 1:Nig])
-    end
+    # Full length: these are arguments to `f`, which reads the controls too.
+    new_stages = VectorOfArray([safe_similar(u0, N) for _ in 1:Nig])
 
     # Transform the functions to handle non-vector inputs
     bcresid_prototype = __vec(bcresid_prototype)

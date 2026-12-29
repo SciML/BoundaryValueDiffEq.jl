@@ -94,6 +94,32 @@ end
     end
 end
 
+@testset "Fixed-mesh interpolation with a varying control" begin
+    using OptimizationIpopt
+
+    # Minimize ∫(u - t)^2/2 dt with x′ = u and x(0) = x(1) = 0.
+    # The optimum has u(t) = t - 1/2 and x(t) = t(t - 1)/2.
+    linear_f!(du, u, p, t) = (du[1] = u[3]; du[2] = (u[3] - t)^2 / 2; nothing)
+    linear_bca!(res, ua, p) = (res[1] = ua[1]; res[2] = ua[2]; nothing)
+    linear_bcb!(res, ub, p) = (res[1] = ub[1]; nothing)
+    linear_cost(u, p) = u(1.0)[2]
+    linear_fun = BVPFunction(
+        linear_f!, (linear_bca!, linear_bcb!); cost = linear_cost,
+        f_prototype = zeros(2), bcresid_prototype = (zeros(2), zeros(1)), twopoint = Val(true)
+    )
+    linear_prob = TwoPointBVProblem(
+        linear_fun, [0.0, 0.0, 0.0], (0.0, 1.0);
+        lb = [-Inf, -Inf, -10.0], ub = [Inf, Inf, 10.0]
+    )
+    linear_sol = solve(
+        linear_prob, MIRK4(; optimize = IpoptOptimizer()); dt = 0.05, adaptive = false
+    )
+    @test SciMLBase.successful_retcode(linear_sol)
+    @test linear_sol(0.37)[1] ≈ 0.37 * (0.37 - 1) / 2 atol = 1.0e-6
+    @test linear_sol(0.37)[3] ≈ 0.37 - 0.5 atol = 1.0e-6
+    @test linear_sol.u[end][2] ≈ 1 / 8 atol = 1.0e-8
+end
+
 @testset "Structural constraint-Jacobian pattern on the optimization path" begin
     using OptimizationIpopt
 
@@ -134,6 +160,7 @@ end
     @testset "$name" for (name, prob) in problems
         sol = solve(prob, MIRK4(; optimize = IpoptOptimizer()); dt = 0.05, adaptive = false)
         @test SciMLBase.successful_retcode(sol)
+        @test sol(0.37) ≈ [exp(0.37), 1.0] atol = 1.0e-6
         @test sol(1.0)[1] ≈ exp(1) atol = 1.0e-2
         @test sol(0.5)[2] ≈ 1.0 atol = 1.0e-4
     end
