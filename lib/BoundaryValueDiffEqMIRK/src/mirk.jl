@@ -356,8 +356,11 @@ function __perform_mirk_iteration(cache::MIRKCache, abstol, adaptive::Bool, cont
 
     error_norm = 2 * abstol
 
-    # Early terminate if non-adaptive
-    adaptive || return sol_nlprob, sol_nlprob.retcode, error_norm
+    if !adaptive
+        # Fixed-mesh solves skip defect estimation, which prepares the extra interpolation stages.
+        SciMLBase.successful_retcode(sol_nlprob) && interp_setup!(cache)
+        return sol_nlprob, sol_nlprob.retcode, error_norm
+    end
 
     info::ReturnCode.T = sol_nlprob.retcode
 

@@ -766,6 +766,23 @@ end
     @test sol.u[end][1:2] ≈ a2 atol = 1.0e-8
 end
 
+@testset "Fixed-mesh two-point MIRK interpolation" begin
+    bca(u, p) = [u[1] - 1]
+    bcb(u, p) = [u[1] - cos(1.0)]
+    bca!(r, u, p) = (r[1] = u[1] - 1; nothing)
+    bcb!(r, u, p) = (r[1] = u[1] - cos(1.0); nothing)
+    guess, tspan = [1.0, 0.0], (0.0, 1.0)
+    iip = TwoPointBVProblem(f2!, (bca!, bcb!), guess, tspan; bcresid_prototype = (zeros(1), zeros(1)))
+    oop = TwoPointBVProblem(f2, (bca, bcb), guess, tspan)
+
+    @testset "$kind" for (kind, prob) in (("in-place", iip), ("out-of-place", oop))
+        sol = solve(prob, MIRK4(); dt = 0.1, adaptive = false, abstol = 1.0e-10)
+        @test SciMLBase.successful_retcode(sol)
+        @test length(sol.t) == 11
+        @test sol(0.37) ≈ [cos(0.37), -sin(0.37)] atol = 1.0e-6
+    end
+end
+
 @testset "Initial guess after mesh redistribution is the previous interpolant" begin
     function f!(du, u, p, t)
         du[1] = u[2]
