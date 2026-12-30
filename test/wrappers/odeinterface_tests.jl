@@ -209,7 +209,7 @@ end
         rhs!, (left!, right!), zeros(2), (0.0, 1.0);
         bcresid_prototype = (zeros(1), zeros(1))
     )
-    for reltol in (1.0e-8, [1.0e-8, 1.0e-6], [1.0e-8, NaN])
+    for reltol in (1.0e-8, [1.0e-8, 1.0e-6], [1.0e-8, NaN], [NaN, 1.0e-8])
         @testset "reltol = $reltol" begin
             sol = solve(prob, COLNEW(; bvpclass = 0); dt = 0.25, reltol, verbose = false)
             @test SciMLBase.successful_retcode(sol)
@@ -272,12 +272,22 @@ end
     restricted(z::Vector{Float64}) = z[2] >= 0 ? z[1] + 2z[2] : NaN
     z = zeros(2)
     row = similar(z)
-    ext.colnew_boundary_row!(row, shifted_root, z, false)
+    derivative(f) = last(
+        ext.colnew_boundary_callbacks((x, p) -> [f(x)], nothing, zeros(1), Float64, z, false, false)
+    )
+    shifted_derivative! = derivative(shifted_root)
+    shifted_derivative!(1, z, row)
     @test row ≈ [1.0, 5000.0]
-    ext.colnew_boundary_row!(row, restricted, z, false)
+    derivative(restricted)(1, z, row)
     @test row ≈ [1.0, 2.0]
     @test z == zeros(2)
-    @test_throws DomainError ext.colnew_boundary_row!(row, shifted_root, [0.0, -1.0], false)
+    @test_throws DomainError shifted_derivative!(1, [0.0, -1.0], row)
+    shifted_derivative!(1, [1.0, 0.25 - 1.0e-8], row)
+    @test row ≈ [1.0, 1.0]
+    @test_throws MethodError derivative(x -> sin("invalid"))(1, z, row)
+    derivative_error(x) = eltype(x) === Float64 ? x[1] : error("boundary callback failed")
+    @test_throws "boundary callback failed" derivative(derivative_error)(1, z, row)
+
 end
 
 @testset "COLNEW for multi-points BVP" begin
@@ -326,4 +336,155 @@ end
     prob = BVProblem(f!, fakebc!, [1.0, 1.0, 0.0], tspan)
     sol_colnew = solve(prob, COLNEW(; bc_func = bc, dbc_func = dbc, zeta), dt = 0.01)
     @test SciMLBase.successful_retcode(sol_colnew)
+end
+
+@testset "COLNEW fallback across ForwardDiff chunks" begin
+    ext = Base.get_extension(BoundaryValueDiffEq, :BoundaryValueDiffEqODEInterfaceExt)
+    native_only(x::Float64) = x
+    native_identity(x) = iszero(x) ? x : native_only(x)
+    z = zeros(13)
+    row = similar(z)
+    residual(x, p) = [native_identity(x[1]) + 2x[end] - 1]
+    _, derivative! = ext.colnew_boundary_callbacks(residual, nothing, zeros(1), Float64, z, false, true)
+    derivative!(1, z, row)
+    @test row == [1.0; zeros(11); 2.0]
+    @test iszero(z)
+
+    rhs!(du, u, p, t) = fill!(du, 0)
+    function left!(r, u, p)
+        r .= u .- 1
+        r[1] = native_identity(u[1]) - 1
+        return nothing
+    end
+    prob = TwoPointBVProblem(
+        rhs!, (left!, (r, u, p) -> nothing), z, (0.0, 1.0);
+        bcresid_prototype = (zeros(13), zeros(0))
+    )
+    sol = solve(prob, COLNEW(; bvpclass = 0); dt = 0.25, reltol = 1.0e-8, verbose = false)
+    @test SciMLBase.successful_retcode(sol)
+    @test all(u -> u ≈ ones(13), sol.u)
+end
+
+@testset "COLNEW boundary type assertions" begin
+    rhs!(du, u, p, t) = fill!(du, 0)
+    left!(r, u, p) = (r[1] = (u::Vector{Float64})[1] - 1)
+    right!(r, u, p) = (r[1] = u[2] - 2)
+    prob = TwoPointBVProblem(
+        rhs!, (left!, right!), zeros(2), (0.0, 1.0);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    for bvpclass in (0, 1)
+        @testset "class $bvpclass" begin
+            sol = solve(prob, COLNEW(; bvpclass); dt = 0.25, reltol = 1.0e-8, verbose = false)
+            @test SciMLBase.successful_retcode(sol)
+            @test all(u -> u ≈ [1.0, 2.0], sol.u)
+        end
+    end
+end
+
+@testset "COLNEW interior-only RHS with a guess" begin
+    rhs_times = Float64[]
+    function rhs!(du, u, p, t)
+        0 < t < 1 || throw(DomainError(t))
+        push!(rhs_times, t)
+        du .= (1, 0)
+        return nothing
+    end
+    left!(r, u, p) = (r[1] = u[1] - 1)
+    right!(r, u, p) = (r[1] = u[2] - 2)
+    guess(p, t) = [t, 0.5]
+    prob = TwoPointBVProblem(
+        rhs!, (left!, right!), guess, (0.0, 1.0);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    sol = solve(prob, COLNEW(); dt = 0.25, reltol = 1.0e-8, verbose = false)
+    @test SciMLBase.successful_retcode(sol)
+    @test !isempty(rhs_times) && all(t -> 0 < t < 1, rhs_times)
+    @test all(u ≈ [1 + t, 2.0] for (t, u) in zip(sol.t, sol.u))
+end
+
+@testset "COLNEW mixed-precision functional guess" begin
+    rhs!(du, u, p, t) = fill!(du, 0)
+    left!(r::Vector{Float64}, u::Vector{Float64}, p) = (r[1] = u[1] - 1)
+    right!(r::Vector{Float64}, u::Vector{Float64}, p) = (r[1] = u[2] - 2)
+    guess(p, t) = iszero(t) ? zeros(Float32, 2) : zeros(Float64, 2)
+    prob = TwoPointBVProblem(
+        rhs!, (left!, right!), guess, (0.0, 1.0);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    sol = solve(prob, COLNEW(); dt = 0.25, reltol = 1.0e-8, verbose = false)
+    @test SciMLBase.successful_retcode(sol)
+    @test all(u -> u ≈ [1.0, 2.0], sol.u)
+end
+
+@testset "COLNEW linear boundary roundoff" begin
+    rhs!(du, u, p, t) = (du .= (0, 1.0e8))
+    left!(r, u, p) = (r[1] = u[1] - 1)
+    right!(r, u, p) = (r[1] = u[2])
+    prob = TwoPointBVProblem(
+        rhs!, (left!, right!), zeros(2), (0.0, 0.9);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    state_roundoff = eps(Float64) * (0.9 * 1.0e8)
+    for reltol in (1.0e-10, [1.0e-10, 1.0e-6], [NaN, 1.0e-10], [1.0e-10, NaN])
+        sol = solve(prob, COLNEW(; bvpclass = 0); dt = 0.1, reltol, verbose = false)
+        @test SciMLBase.successful_retcode(sol)
+        @test abs(sol.u[end][2]) <= state_roundoff
+        @test all(u ≈ [1.0, 1.0e8 * (t - 0.9)] for (t, u) in zip(sol.t, sol.u))
+    end
+
+    # COLNEW's linear mode takes one Newton step. The result can satisfy the
+    # linearization and leave a residual far beyond both error allowances.
+    nonlinear_right!(r, u, p) = (r[1] = u[2] + u[2]^2 - 2)
+    inconsistent = TwoPointBVProblem(
+        (du, u, p, t) -> fill!(du, 0), (left!, nonlinear_right!), zeros(2), (0.0, 1.0);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    sol = solve(inconsistent, COLNEW(; bvpclass = 0); dt = 0.25, reltol = 1.0e-8, verbose = false)
+    @test sol.original[2] > 0
+    @test sol.retcode == SciMLBase.ReturnCode.Failure
+    @test abs(sol.u[end][2] + sol.u[end][2]^2 - 2) > 1
+end
+
+@testset "COLNEW endpoint-specific residual prototypes" begin
+    rhs!(du, u, p, t) = fill!(du, 0)
+    left!(r::Vector{Float32}, u::Vector{Float64}, p) = (r[1] = u[1] - 1)
+    right!(r::Vector{Float64}, u::Vector{Float64}, p) = (r[1] = u[2] - 2)
+    prob = TwoPointBVProblem(
+        rhs!, (left!, right!), zeros(Float32, 2), (0.0, 1.0);
+        bcresid_prototype = (zeros(Float64, 1), zeros(Float64, 1))
+    )
+    for bvpclass in (0, 1)
+        sol = solve(prob, COLNEW(; bvpclass); dt = 0.25, reltol = 1.0e-8, verbose = false)
+        @test SciMLBase.successful_retcode(sol)
+        @test all(u -> u ≈ [1.0, 2.0], sol.u)
+    end
+end
+
+@testset "COLNEW duplicate guesses and successive solves" begin
+    rhs!(du, u, p, t) = fill!(du, 0)
+    left!(r, u, p) = (r[1] = u[1] - p[1])
+    right_guesses = Float64[]
+    function right!(r, u, p)
+        eltype(u) === Float64 && push!(right_guesses, u[2])
+        r[1] = u[2] - p[2]
+        return nothing
+    end
+    parameters = [1.0, 2.0]
+    shared = [0.0, -0.5]
+    guess = DiffEqArray([shared, shared, [0.0, 0.5]], [0.0, 1.0, 1.0])
+    prob = TwoPointBVProblem(
+        rhs!, (left!, right!), guess, (0.0, 1.0), parameters;
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    sol = solve(prob, COLNEW(); dt = 0.25, reltol = 1.0e-8, verbose = false)
+    @test SciMLBase.successful_retcode(sol)
+    @test first(right_guesses) == 0.5
+    parameters .= (3, 4)
+    repeat_sol = solve(prob, COLNEW(); dt = 0.25, reltol = 1.0e-8, verbose = false)
+    @test SciMLBase.successful_retcode(repeat_sol)
+    @test all(u -> u ≈ [3.0, 4.0], repeat_sol.u)
+    @test all(u -> u ≈ [1.0, 2.0], sol.u)
+    @test guess.u == [[0.0, -0.5], [0.0, -0.5], [0.0, 0.5]]
+    @test guess.u[1] === guess.u[2] === shared
 end

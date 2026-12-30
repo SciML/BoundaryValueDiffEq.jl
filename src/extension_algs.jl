@@ -171,6 +171,14 @@ end
   - `zeta`: Points in the interval where boundary conditions are specified, used only for
     multipoint BVPs.
 
+For linear two-point problems, a successful solve also checks the endpoint
+residuals. The check scales the relative tolerance by the larger of one and
+the magnitude of the residual at the zero state, and allows for roundoff
+based on the boundary Jacobian row and endpoint state magnitudes. For vector
+`reltol`, it uses the smallest enabled tolerance because one boundary
+condition can depend on multiple components. A `NaN` entry disables that
+component's native error estimate.
+
 A Fortran77 code solves a multi-points boundary value problems for a mixed order system of
 ODEs. It incorporates a new basis representation replacing b-splines, and improvements for
 the linear and nonlinear algebraic equation solvers.

@@ -707,6 +707,20 @@ end
 @inline __extract_mesh(u₀::SciMLBase.ODESolution, t₀, t₁, ::Number) = copy(u₀.t)
 
 """
+    __guess_bracket(times, t)
+
+Return the left sample index and right-sample weight for a piecewise linear
+initial guess. A zero weight selects the sample directly. Exact repeated times
+select the last sample at that time, and requests outside the mesh are clamped.
+"""
+@inline function __guess_bracket(times, t)
+    i = searchsortedlast(times, t)
+    i == 0 && return 1, zero(t)
+    (i == length(times) || t == times[i]) && return i, zero(t)
+    return i, (t - times[i]) / (times[i + 1] - times[i])
+end
+
+"""
     __has_initial_guess(u₀) -> Bool
 
 Returns `true` if the input has an initial guess.

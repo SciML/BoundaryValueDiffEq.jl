@@ -100,7 +100,7 @@ export BVPVerbosity, _process_verbose_param, DEFAULT_VERBOSE
     __construct_internal_problem, __default_coloring_algorithm,
     __default_nonsparse_ad, __default_sparse_ad, __default_sparsity_detector,
     __extract_mesh, __extract_problem_details, __extract_u0,
-    __flatten_initial_guess, __get_bcresid_prototype, __get_non_sparse_ad,
+    __flatten_initial_guess, __get_bcresid_prototype, __get_non_sparse_ad, __guess_bracket,
     __has_initial_guess, __initial_guess, __initial_guess_length,
     __initial_guess_on_mesh, __internal_nlsolve_problem,
     __internal_optimization_problem, __internal_solve,

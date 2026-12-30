@@ -35,7 +35,7 @@ BoundaryValueDiffEqODEInterfaceExt = "ODEInterface"
 [compat]
 ADTypes = "1.22"
 BoundaryValueDiffEqAscher = "1.16.0"
-BoundaryValueDiffEqCore = "2.8.1"
+BoundaryValueDiffEqCore = "2.8.8"
 BoundaryValueDiffEqFIRK = "1.19.0"
 BoundaryValueDiffEqMIRK = "1.18.0"
 BoundaryValueDiffEqMIRKN = "1.17.0"
