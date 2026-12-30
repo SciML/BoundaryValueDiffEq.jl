@@ -117,7 +117,38 @@ end
     @test SciMLBase.successful_retcode(linear_sol)
     @test linear_sol(0.37)[1] ≈ 0.37 * (0.37 - 1) / 2 atol = 1.0e-6
     @test linear_sol(0.37)[3] ≈ 0.37 - 0.5 atol = 1.0e-6
+    @test linear_sol([0.37, 0.63], Val{1}; idxs = 1).u ≈ [-0.13, 0.13] atol = 1.0e-6
+    @test linear_sol(0.37, Val{1}; idxs = 3) ≈ 1.0 atol = 1.0e-6
     @test linear_sol.u[end][2] ≈ 1 / 8 atol = 1.0e-8
+end
+
+@testset "Fixed-mesh MIRK4 preserves the bounded-control mesh solution" begin
+    using OptimizationIpopt
+
+    exact_x(t) = 0.01 + (t - 0.75)^2 + (t - 0.75)^4
+    function f!(du, u, p, t)
+        du[1] = 2 * (t - 0.75) + 4 * (t - 0.75)^3
+        du[2] = sqrt(u[1]) * u[3]
+        return nothing
+    end
+    bca!(r, u, p) = (r[1] = u[1] - exact_x(0.0); r[2] = u[2]; nothing)
+    bcb!(r, u, p) = (r[1] = u[3] - 1; nothing)
+    cost(u, p) = -u(1.0)[2]
+    f = BVPFunction(
+        f!, (bca!, bcb!); cost, f_prototype = zeros(2),
+        bcresid_prototype = (zeros(2), zeros(1)), twopoint = Val(true)
+    )
+    prob = TwoPointBVProblem(
+        f, [exact_x(0.0), 0.0, 1.0], (0.0, 1.0);
+        lb = [-Inf, -Inf, 0.0], ub = [Inf, Inf, 1.0]
+    )
+    sol = solve(prob, MIRK4(; optimize = IpoptOptimizer()); dt = 1.0, adaptive = false)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.t == [0.0, 1.0]
+    @test first.(sol.u) ≈ exact_x.(sol.t) atol = 1.0e-8
+    @test sol(0.0) == sol.u[1]
+    @test sol(1.0) == sol.u[end]
+    @test_throws DomainError sol(0.4)
 end
 
 @testset "Structural constraint-Jacobian pattern on the optimization path" begin
