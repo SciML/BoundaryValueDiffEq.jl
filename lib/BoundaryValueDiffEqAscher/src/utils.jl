@@ -12,8 +12,10 @@ function build_almost_block_diagonals(nleft::Integer, ncomp::Integer, mesh, ::Ty
 end
 
 function __ascher_linear_interp_state(us, ts, t)
-    j, θ = __guess_bracket(ts, t)
-    iszero(θ) && return vec(us[j])
+    j = searchsortedlast(ts, t)
+    j == 0 && return vec(first(us))
+    (j == length(ts) || t == ts[j]) && return vec(us[j])
+    θ = (t - ts[j]) / (ts[j + 1] - ts[j])
     left, right = vec(us[j]), vec(us[j + 1])
     return left .+ θ .* (right .- left)
 end

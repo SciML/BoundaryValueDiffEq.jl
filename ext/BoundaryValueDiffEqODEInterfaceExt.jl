@@ -3,7 +3,7 @@ module BoundaryValueDiffEqODEInterfaceExt
 using BoundaryValueDiffEq: BVPM2, BVPSOL, COLNEW
 using BoundaryValueDiffEqCore: __extract_u0, __initial_guess_length, __extract_mesh,
     __flatten_initial_guess, __get_bcresid_prototype,
-    __has_initial_guess, __initial_guess, __guess_bracket, _process_verbose_param
+    __has_initial_guess, __initial_guess, _process_verbose_param
 using SciMLBase: SciMLBase, BVProblem, TwoPointBVProblem, ReturnCode
 using SciMLLogging: @SciMLMessage
 using ODEInterface: OptionsODE, OPT_RTOL, OPT_METHODCHOICE, OPT_DIAGNOSTICOUTPUT,
@@ -278,54 +278,14 @@ function colnew_perturbed_residual(f, i, z)
     end
 end
 
-function colnew_boundary_workspace(residual!, z, n)
-    values = similar(z, n)
-    jacobian = similar(z, n, length(z))
-    active_row = Ref(1)
-    valid = Ref(true)
-    evaluate! = (out, x) -> begin
-        if valid[]
-            try
-                residual!(out, x)
-            catch err
-                # The native call succeeded. Dispatch and type mismatches here
-                # can come from callbacks that only accept real inputs.
-                err isa Union{MethodError, TypeError} || rethrow()
-                valid[] = false
-                fill!(out, zero(eltype(out)))
-            end
-            valid[] = valid[] && isfinite(out[active_row[]])
-        end
-        return nothing
-    end
-    config = ForwardDiff.JacobianConfig(evaluate!, values, z)
-    return (; values, jacobian, active_row, valid, evaluate!, config, trial = similar(z))
-end
-
-function colnew_boundary_row!(row, f, z, linear, work, i)
-    value = f(i, z)
-    isfinite(value) || throw(DomainError(value, "COLNEW boundary residual must be finite"))
-    if value isa eltype(z)
-        work.active_row[] = i
-        work.valid[] = true
-        ForwardDiff.jacobian!(work.jacobian, work.evaluate!, work.values, z, work.config)
-        @views derivatives = work.jacobian[i, :]
-        if work.valid[] && all(isfinite, derivatives)
-            row .= derivatives
-            return nothing
-        end
-    end
-
-    trial = work.trial
+function colnew_boundary_row!(row, f, i, z, linear, trial, value)
     copyto!(trial, z)
     precision = max(eps(float(one(value))), eps(eltype(z)))
-    relative_step = cbrt(precision)
     for j in eachindex(z)
         zj = z[j]
         isfinite(zj) || throw(DomainError(zj, "COLNEW boundary state must be finite"))
         scale = max(one(zj), abs(zj))
-        # An affine residual permits a large step to resolve a large offset.
-        step = linear ? max(scale, abs(value)) : relative_step * scale
+        step = linear ? max(scale, abs(value)) : cbrt(precision) * scale
         slope = oftype(zj, NaN)
         while step >= precision * scale
             plus, minus = zj + step, zj - step
@@ -336,10 +296,8 @@ function colnew_boundary_row!(row, f, z, linear, work, i)
             if isfinite(upper) && isfinite(lower)
                 slope = (upper - lower) / (plus - minus)
                 break
-            elseif isfinite(upper)
-                isfinite(slope) || (slope = (upper - value) / (plus - zj))
-            elseif isfinite(lower)
-                isfinite(slope) || (slope = (value - lower) / (zj - minus))
+            elseif !isfinite(slope)
+                slope = isfinite(upper) ? (upper - value) / (plus - zj) : (value - lower) / (zj - minus)
             end
             step /= 2
         end
@@ -351,33 +309,40 @@ function colnew_boundary_row!(row, f, z, linear, work, i)
 end
 
 function colnew_boundary_callbacks(callback, p, prototype, ::Type{T}, z, iip, linear) where {T}
-    if iip
-        buffer = zeros(T, length(prototype))
-        if !applicable(callback, buffer, z, p) && T !== eltype(prototype)
-            buffer = zeros(eltype(prototype), length(prototype))
+    buffer = zeros(iip ? T : eltype(z), length(prototype))
+    native = iip && !applicable(callback, buffer, z, p) ? zeros(eltype(prototype), length(buffer)) : buffer
+    return colnew_boundary_callbacks(callback, p, native, z, iip, linear)
+end
+
+function colnew_boundary_callbacks(callback, p, buffer, z, iip, linear)
+    evaluate! = if iip
+        (out, x) -> begin
+            fill!(out, zero(eltype(out)))
+            callback(out, x, p)
         end
-        return colnew_inplace_boundary_callbacks(callback, p, buffer, z, linear)
+    else
+        (out, x) -> (out .= callback(x, p))
     end
-    residual = (i, x) -> callback(x, p)[i]
-    residual! = (out, x) -> (out .= callback(x, p))
-    return colnew_boundary_callbacks(residual, residual!, z, length(prototype), linear)
-end
-
-function colnew_inplace_boundary_callbacks(callback, p, buffer, z, linear)
-    residual! = (out, x) -> begin
-        fill!(out, zero(eltype(out)))
-        return callback(out, x, p)
+    residual = iip ? (i, x) -> (evaluate!(buffer, x); buffer[i]) : (i, x) -> callback(x, p)[i]
+    values, jacobian, trial = similar(z, length(buffer)), similar(z, length(buffer), length(z)), similar(z)
+    config = ForwardDiff.JacobianConfig(evaluate!, values, z)
+    derivative! = (i, x, row) -> begin
+        value = residual(i, x)
+        isfinite(value) || throw(DomainError(value, "COLNEW boundary residual must be finite"))
+        if value isa eltype(z)
+            try
+                ForwardDiff.jacobian!(jacobian, evaluate!, values, x, config)
+                derivatives = view(jacobian, i, :)
+                if isfinite(values[i]) && all(isfinite, derivatives)
+                    row .= derivatives
+                    return nothing
+                end
+            catch err
+                err isa Union{MethodError, TypeError} || rethrow()
+            end
+        end
+        return colnew_boundary_row!(row, residual, i, x, linear, trial, value)
     end
-    residual = (i, x) -> begin
-        residual!(buffer, x)
-        return buffer[i]
-    end
-    return colnew_boundary_callbacks(residual, residual!, z, length(buffer), linear)
-end
-
-function colnew_boundary_callbacks(residual, residual!, z, n, linear)
-    work = colnew_boundary_workspace(residual!, z, n)
-    derivative! = (i, x, row) -> colnew_boundary_row!(row, residual, x, linear, work, i)
     return residual, derivative!
 end
 
@@ -392,6 +357,7 @@ function SciMLBase.__solve(
     t₀, t₁ = prob.tspan
     u0_ = __extract_u0(prob.u0, prob.p, t₀)
     n = __initial_guess_length(prob.u0)
+
     mesh = __extract_mesh(prob.u0, t₀, t₁, ifelse(n == -1, dt, n - 1))
     no_odes = length(u0_)
     orders = ones(Int, no_odes)
@@ -434,31 +400,21 @@ function SciMLBase.__solve(
     linear = alg.bvpclass == 0
     if twopoint
         samples = __flatten_initial_guess(prob.u0)
-        T = if samples === nothing && iip
-            # Match the element type of the original concatenated functional guess.
-            mapreduce(
-                t -> eltype(__initial_guess(prob.u0, prob.p, t)), promote_type,
-                Iterators.drop(mesh, 1); init = eltype(u0_)
-            )
-        else
+        T = samples === nothing && iip ?
+            mapreduce(t -> eltype(__initial_guess(prob.u0, prob.p, t)), promote_type, Iterators.drop(mesh, 1); init = eltype(u0_)) :
             eltype(samples === nothing ? u0_ : samples)
-        end
         bcresid_prototype, _ = __get_bcresid_prototype(prob.problem_type, prob, u0_)
-        n_bc_a, n_bc_b = length.(bcresid_prototype)
-        zeta = vcat(fill(t₀, n_bc_a), fill(t₁, n_bc_b))
-        # ODEInterface supplies Vector{Float64} states to both callbacks.
+        n_bc_a = length(first(bcresid_prototype))
+        n_bc_b = length(last(bcresid_prototype))
+        zeta = vcat(fill(first(prob.tspan), n_bc_a), fill(last(prob.tspan), n_bc_b))
         native_state = zeros(Float64, no_odes)
-        left_bc, left_derivative! = colnew_boundary_callbacks(
-            prob.f.bc[1], prob.p, bcresid_prototype[1], T, native_state, iip, linear
-        )
-        right_bc, right_derivative! = colnew_boundary_callbacks(
-            prob.f.bc[2], prob.p, bcresid_prototype[2], T, native_state, iip, linear
-        )
+        (left_bc, left_derivative!), (right_bc, right_derivative!) =
+            map(prob.f.bc, bcresid_prototype) do callback, prototype
+            colnew_boundary_callbacks(callback, prob.p, prototype, T, native_state, iip, linear)
+        end
         condition = (i, z) -> i <= n_bc_a ? left_bc(i, z) : right_bc(i - n_bc_a, z)
         bc = (i, z, r) -> (r[1] = condition(i, z))
-        Dbc = (i, z, row) -> begin
-            return i <= n_bc_a ? left_derivative!(i, z, row) : right_derivative!(i - n_bc_a, z, row)
-        end
+        Dbc = (i, z, row) -> i <= n_bc_a ? left_derivative!(i, z, row) : right_derivative!(i - n_bc_a, z, row)
         fixed_points = nothing
     else
         zeta = sort(alg.zeta)
@@ -485,30 +441,21 @@ function SciMLBase.__solve(
     end
 
     guess = if !linear && twopoint
-        values! = if samples === nothing
-            @closure (t, z) -> (z .= vec(__initial_guess(prob.u0, prob.p, t)))
-        elseif n > 1
-            @closure (t, z) -> begin
-                i, fraction = __guess_bracket(mesh, t)
-                iszero(fraction) && return @views z .= samples[:, i]
-                @views z .= (1 - fraction) .* samples[:, i] .+ fraction .* samples[:, i + 1]
-            end
-        else
-            @closure (t, z) -> (z .= vec(u0_))
-        end
         @closure (t, z, dmx) -> begin
-            values!(t, z)
-            # Native boundary rows use only the state. Collocation points
-            # are interior and need the first-order derivative guess.
-            if t == first(_tspan) || t == last(_tspan)
-                fill!(dmx, 0)
+            if samples === nothing
+                z .= vec(__initial_guess(prob.u0, prob.p, t))
             else
-                rhs(t, z, dmx)
+                i = n <= 1 ? 1 : max(1, searchsortedlast(mesh, t))
+                if n <= 1 || i == n || t <= mesh[i]
+                    @views z .= samples[:, i]
+                else
+                    fraction = (t - mesh[i]) / (mesh[i + 1] - mesh[i])
+                    @views z .= (1 - fraction) .* samples[:, i] .+ fraction .* samples[:, i + 1]
+                end
             end
+            t == _tspan[1] || t == _tspan[2] ? fill!(dmx, 0) : rhs(t, z, dmx)
             return nothing
         end
-    else
-        nothing
     end
     sol, retcode, stats = colnew(_tspan, orders, zeta, rhs, Drhs, bc, Dbc, guess, opt)
 
@@ -540,23 +487,17 @@ function SciMLBase.__solve(
 
     successful = retcode > 0
     if successful && linear && twopoint
-        # Component tolerances control the state error, while boundary rows may couple components.
-        if reltol isa Number
-            boundary_reltol = reltol
-        else
-            boundary_reltol = minimum(Iterators.filter(!isnan, convert(Vector{Float64}, reltol)))
-        end
+        boundary_reltol = reltol isa Number ? reltol :
+            minimum(Iterators.filter(!isnan, convert(Vector{Float64}, reltol)))
         left, right = evalSolution(sol, t₀), evalSolution(sol, t₁)
-        origin = zero(left)
-        row = similar(left)
+        origin, row = zero(left), similar(left)
         successful = all(eachindex(zeta)) do i
             state = i <= n_bc_a ? left : right
             value = condition(i, state)
             offset = condition(i, origin)
             isfinite(value) && isfinite(offset) || return false
-            offset_scale = max(1, abs(offset))
             precision = max(eps(eltype(state)), eps(float(one(value))))
-            abs(value) <= max(boundary_reltol, precision) * offset_scale && return true
+            abs(value) <= max(boundary_reltol, precision) * max(1, abs(offset)) && return true
             Dbc(i, state, row)
             state_scale = sum(j -> abs(row[j]) * max(abs(left[j]), abs(right[j])), eachindex(row))
             return isfinite(state_scale) && abs(value) <= precision * state_scale
