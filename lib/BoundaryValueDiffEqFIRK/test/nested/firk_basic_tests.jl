@@ -383,17 +383,16 @@ end
 
 @testset "Nested stage residual does not copy tableau columns" begin
     using LinearAlgebra
-    FIRK = BoundaryValueDiffEqFIRK
 
     f!(du, u, p, t) = (du .= u)
     function stage_allocations(res, K, p, TU)
-        FIRK.FIRK_nlsolve!(res, K, p, f!, TU, nothing, I)
-        return @allocated FIRK.FIRK_nlsolve!(res, K, p, f!, TU, nothing, I)
+        BoundaryValueDiffEqFIRK.FIRK_nlsolve!(res, K, p, f!, TU, nothing, I)
+        return @allocated BoundaryValueDiffEqFIRK.FIRK_nlsolve!(res, K, p, f!, TU, nothing, I)
     end
     two_vectors(K) = (similar(K, size(K, 1)), similar(K, size(K, 1)))
     temporary_allocations(K) = (two_vectors(K); @allocated two_vectors(K))
 
-    TU, _ = FIRK.constructRK(RadauIIa7(; nested_nlsolve = true), Float64)
+    TU, _ = BoundaryValueDiffEqFIRK.constructRK(RadauIIa7(; nested_nlsolve = true), Float64)
     K = ones(2, TU.s)
     res = similar(K)
     p = [0.0, 0.1, 1.0, 2.0]
