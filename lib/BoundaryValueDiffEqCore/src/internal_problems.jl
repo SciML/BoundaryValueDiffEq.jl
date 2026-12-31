@@ -202,17 +202,6 @@ function __construct_internal_problem(
     end
 end
 
-# Fallback version without Val{iip} - extracts iip at runtime (for backwards compatibility)
-function __construct_internal_problem(
-        prob::SciMLBase.AbstractBVProblem, alg, loss, jac,
-        jac_prototype, resid_prototype, y, p, M::Int, N::Int, ::Nothing
-    )
-    return __construct_internal_problem(
-        prob, alg, loss, jac, jac_prototype, resid_prototype,
-        y, p, M, N, nothing, Val(SciMLBase.isinplace(prob))
-    )
-end
-
 # Multiple shooting always use inplace version internal problem constructor
 function __construct_internal_problem(
         prob, pt::StandardBVProblem, alg, loss, jac, jac_prototype,
