@@ -5,6 +5,7 @@ run_tests(;
     env = "BOUNDARYVALUEDIFFEQ_TEST_GROUP",
     core = function ()
         @time @safetestset "MIRK Basic Tests" include("Core/mirk_basic_tests.jl")
+        @time @safetestset "MIRK Endpoint Derivative Tests" include("Core/endpoint_derivative_tests.jl")
         @time @safetestset "MIRK NLLS Tests" include("Core/nlls_tests.jl")
         @time @safetestset "MIRK Ensemble Tests" include("Core/ensemble_tests.jl")
         @time @safetestset "MIRK Singular BVP Tests" include("Core/singular_bvp_tests.jl")

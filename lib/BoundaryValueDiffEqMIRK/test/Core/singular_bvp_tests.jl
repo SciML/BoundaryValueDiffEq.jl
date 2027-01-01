@@ -37,6 +37,10 @@ using Test
     lane_emden_bc_a(ua, p) = ua[1] - 1.0
     lane_emden_bc_b(ub, p) = ub[1] - sin(1.0)
 
+    function lane_emden_reference(t)
+        return iszero(t) ? (1.0, 0.0) : (sin(t) / t, (t * cos(t) - sin(t)) / t^2)
+    end
+
     # The singular term matrix S
     S = [0.0 0.0; 0.0 -2.0]
 
@@ -45,18 +49,22 @@ using Test
     bcresid_prototype = (zeros(1), zeros(1))
 
     prob_iip = TwoPointBVProblem(
-        lane_emden!, (lane_emden_bc_a!, lane_emden_bc_b!), u0, tspan; bcresid_prototype
+        lane_emden!, (lane_emden_bc_a!, lane_emden_bc_b!), u0, tspan; bcresid_prototype, singular_term = S
     )
     prob_oop = TwoPointBVProblem(
-        lane_emden, (lane_emden_bc_a, lane_emden_bc_b), u0, tspan; bcresid_prototype
+        lane_emden, (lane_emden_bc_a, lane_emden_bc_b), u0, tspan; bcresid_prototype, singular_term = S
     )
 
-    # Test with different MIRK orders
-    # Note: tolerance varies by order - MIRK2 is lower order so needs larger tolerance
+    # Test the singular collocation equations at the fixed mesh nodes.
     @testset "MIRK solvers with singular term" for prob in (prob_iip, prob_oop)
         for order in (3, 4, 5, 6)
-            sol = solve(prob, mirk_solver(Val(order)), dt = 0.01)
+            sol = solve(prob, mirk_solver(Val(order)); dt = 0.01, adaptive = false)
             @test SciMLBase.successful_retcode(sol)
+            errors = map(sol.u, sol.t) do u, t
+                u .- lane_emden_reference(t)
+            end
+            @test maximum(error -> abs(error[1]), errors) < 2.0e-5
+            @test maximum(error -> abs(error[2]), errors) < 1.0e-3
         end
     end
 end

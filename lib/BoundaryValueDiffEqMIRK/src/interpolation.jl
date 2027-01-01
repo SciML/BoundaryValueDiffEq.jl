@@ -205,6 +205,18 @@ end
 
 @inline __build_interpolation(cache::MIRKCache, u::AbstractVector) = MIRKInterpolation(cache.mesh, u, cache)
 
+@inline function __check_mirk_boundary_trace(s::EvalSol{<:MIRKCache})
+    if s.cache.bc_coloring !== nothing
+        u = first(s.u)
+        traced = MIRKBoundaryTraceValue{eltype(s.cache.y₀_flat)}[]
+        if eltype(u) === jacobian_eltype(u, TracerSparsityDetector()) ||
+                eltype(u) === jacobian_eltype(traced, TracerLocalSparsityDetector())
+            throw(ArgumentError("automatic MIRK boundary sparsity requires direct mesh values"))
+        end
+    end
+    return nothing
+end
+
 """
     EvalSol
 
@@ -217,6 +229,7 @@ function (s::EvalSol{C})(tval::Number) where {C <: MIRKCache}
     # Quick handle for the case where tval is at the boundary
     (tval == t[1]) && return first(u)
     (tval == t[end]) && return last(u)
+    __check_mirk_boundary_trace(s)
     z = zero(last(u))
     has_control = __has_control_variables(cache, length(z))
     length_z = __state_variable_count(cache, length(z))
@@ -252,6 +265,7 @@ function (s::EvalSol{C})(tvals::AbstractArray{<:Number}) where {C <: MIRKCache}
     for (i, tval) in enumerate(tvals)
         (tval == t[1]) && return first(u)
         (tval == t[end]) && return last(u)
+        __check_mirk_boundary_trace(s)
         ii = interval(t, tval)
         dt = mesh_dt[ii]
         τ = (tval - t[ii]) / dt
@@ -275,7 +289,113 @@ function (s::EvalSol{C})(tvals::AbstractArray{<:Number}) where {C <: MIRKCache}
 end
 
 # Intermediate derivative solution for evaluating derivative boundary conditions
-function (s::EvalSol{C})(tval::Number, ::Type{Val{1}}) where {C <: MIRKCache}
+function (s::EvalSol{<:MIRKCache})(tval::Number, ::Type{Val{1}})
+    (; t, cache) = s
+    at_start = tval == first(t)
+    if (at_start || tval == last(t)) &&
+            cache.identity_mass &&
+            isnothing(cache.singular_term) && !__has_control_variables(cache, cache.M)
+        __check_mirk_boundary_trace(s)
+        # The boundary-only loss can run without updating the collocation stages.
+        u, time = at_start ? (first(s.u), first(t)) : (last(s.u), last(t))
+        i = at_start ? firstindex(cache.mesh_dt) : lastindex(cache.mesh_dt)
+        # Use the stage-time type without displacing or rounding the endpoint by arithmetic.
+        stage_time = __mirk_stage_time(time, zero(eltype(cache.TU.c)), cache.mesh_dt[i])
+        return __endpoint_derivative(cache, vec(u), oftype(stage_time, time), i)
+    end
+    __check_mirk_boundary_trace(s)
+    i = interval(t, tval)
+    trial = vcat(vec(s.u[i]), vec(s.u[i + 1]))
+    slope = @closure u -> __trial_interp_derivative(cache, u, tval, i)
+    return __differentiate_boundary_rhs(slope, trial, cache.alg.jac_alg)
+end
+
+# Use the collocation backend for RHS sensitivities within a boundary callback.
+function __endpoint_derivative(cache::MIRKCache{iip}, u, time, i) where {iip}
+    (; f, p, alg, collocation_cache, k_discrete) = cache
+    (; bc_diffmode) = alg.jac_alg
+    trait = __cache_trait(alg.jac_alg)
+    input_cache, stage_cache = collocation_cache[i], k_discrete[i]
+    inplace = Val(iip)
+    rhs = @closure x -> begin
+        # Use the stage storage layout even if a mesh state has a different layout.
+        input = _collocation_tmp(input_cache, x, trait)
+        stage = _collocation_tmp(stage_cache, x, trait)
+        state = x isa typeof(input) ? x : copyto!(similar(input), x)
+        k = similar(stage, length(x), 1)
+        __mirk_stage_rhs!(f, view(k, :, 1), state, p, time, inplace)
+        return vec(k)
+    end
+    if bc_diffmode isa AutoSparse
+        detector = ADTypes.sparsity_detector(bc_diffmode)
+        if detector isa TracerSparsityDetector && eltype(u) === jacobian_eltype(u, detector)
+            return __trace_endpoint_rhs(rhs, u)
+        end
+    end
+
+    return __differentiate_boundary_rhs(rhs, u, alg.jac_alg)
+end
+
+function __differentiate_boundary_rhs(rhs, u, jac_alg)
+    rhs_backend = get_dense_ad(jac_alg.nonbc_diffmode)
+    bc_backend = get_dense_ad(jac_alg.bc_diffmode)
+    finite_diff = rhs_backend isa Union{AutoFiniteDiff, ADTypes.AutoFiniteDifferences}
+    if rhs_backend === nothing || (rhs_backend === bc_backend && !finite_diff)
+        return rhs(u)
+    end
+    return DI.DifferentiateWith(rhs, rhs_backend)(u)
+end
+
+@views function __trial_interp_derivative(cache::MIRKCache{iip}, trial, tval, i) where {iip}
+    (; alg, TU, ITU, f, p, M, stage, mesh, mesh_dt, singular_term) = cache
+    (; x_star, s_star, c_star, v_star) = ITU
+    left, right = trial[1:M], trial[(M + 1):end]
+    h = mesh_dt[i]
+    n = __state_variable_count(cache, M)
+    extra = s_star - stage
+    trait = __cache_trait(alg.jac_alg)
+    input = _collocation_tmp(cache.collocation_cache[i], cache.y₀_flat, trait)
+    tmp = similar(input, eltype(trial))
+    K = similar(tmp, n, stage)
+    KI = similar(tmp, n, extra)
+    __mirk_discrete_stages!(K, tmp, f, TU, left, right, p, mesh[i], h, singular_term, Val(iip))
+    for r in 1:extra
+        for j in 1:n
+            stage_sum = zero(eltype(tmp))
+            for s in 1:stage
+                stage_sum += K[j, s] * x_star[(s - 1) * extra + r]
+            end
+            for s in 1:(r - 1)
+                stage_sum += KI[j, s] * x_star[(stage + s - 1) * extra + r]
+            end
+            tmp[j] = (1 - v_star[r]) * left[j] + v_star[r] * right[j] + h * stage_sum
+        end
+        for j in (n + 1):M
+            tmp[j] = (1 - v_star[r]) * left[j] + v_star[r] * right[j]
+        end
+        __mirk_stage_rhs!(f, KI[:, r], tmp, p, __mirk_stage_time(mesh[i], c_star[r], h), Val(iip))
+    end
+
+    _, w′ = interp_weights((tval - mesh[i]) / h, alg)
+    slope = similar(input, promote_type(eltype(trial), eltype(w′)))
+    __maybe_matmul!(slope[1:n], K, w′[1:stage])
+    __maybe_matmul!(slope[1:n], KI, w′[(stage + 1):s_star], true, true)
+    slope[(n + 1):M] .= (right[(n + 1):M] .- left[(n + 1):M]) ./ h
+    return slope
+end
+
+function __trace_endpoint_rhs(rhs::F, u) where {F}
+    try
+        return rhs(u)
+    catch err
+        err isa Union{InterruptException, OutOfMemoryError, StackOverflowError} && rethrow()
+        # An RHS can support the numerical backend without accepting sparsity tracers.
+        return fill(sum(u), length(u))
+    end
+end
+
+function __interp_derivative(s::EvalSol{<:MIRKCache}, tval::Number)
+    __check_mirk_boundary_trace(s)
     (; t, cache) = s
     (; alg, stage, k_discrete, k_interp, mesh_dt) = cache
     z′ = zeros(typeof(tval), cache.M)
@@ -283,7 +403,9 @@ function (s::EvalSol{C})(tval::Number, ::Type{Val{1}}) where {C <: MIRKCache}
     dt = mesh_dt[ii]
     τ = (tval - t[ii]) / dt
     _, w′ = interp_weights(τ, alg)
-    __maybe_matmul!(z′, @view(k_discrete[ii].du[:, 1:stage]), @view(w′[1:stage]))
+    K = __needs_diffcache(alg.jac_alg) ? @view(k_discrete[ii].du[:, 1:stage]) :
+        @view(k_discrete[ii][:, 1:stage])
+    __maybe_matmul!(z′, K, @view(w′[1:stage]))
     __maybe_matmul!(
         z′, @view(k_interp.u[ii][:, 1:(cache.ITU.s_star - stage)]), @view(w′[(stage + 1):cache.ITU.s_star]),
         true, true
@@ -414,7 +536,7 @@ function __construct_then_solve_root_problem(sol::EvalSol{C}, tspan::Tuple) wher
     nlsols = Vector{SciMLBase.NonlinearSolution}(undef, length(nlprobs))
     nlsolve_alg = __FastShortcutNonlinearPolyalg(eltype(sol.cache))
     for i in 1:n
-        f = @closure (t, p) -> sol(t, Val{1})[i]
+        f = @closure (t, p) -> __interp_derivative(sol, t)[i]
         nlprob = NonlinearProblem(f, sol.cache.prob.u0[i], tspan)
         nlsols[i] = solve(nlprob, nlsolve_alg)
     end
