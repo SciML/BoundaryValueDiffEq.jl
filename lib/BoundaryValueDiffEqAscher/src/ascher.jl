@@ -193,7 +193,7 @@ function SciMLBase.solve!(cache::AscherCache{iip, T}) where {iip, T}
 
     return SciMLBase.build_solution(
         cache.prob, cache.alg, copy(cache.original_mesh), u;
-        interp = __ascher_interpolation(cache), retcode = info
+        dense = true, interp = __ascher_interpolation(cache), retcode = info
     )
 end
 

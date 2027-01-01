@@ -216,6 +216,7 @@ end
             sol = solve(prob_tp, mirk_solver(Val(order)); dt = 0.001)
             sol_analytic = prob_tp_analytic(nothing, λ, 0.001)
 
+            @test sol.dense == true
             @test sol(0.001) ≈ sol_analytic atol = testTol
             @test sol(0.001; idxs = [1, 2]) ≈ sol_analytic atol = testTol
             @test sol(0.001; idxs = 1) ≈ sol_analytic[1] atol = testTol
@@ -225,6 +226,7 @@ end
         @testset "Interpolation for non-adaptive MIRK$order" for order in (2, 3, 4, 5, 6)
             sol = solve(prob_tp, mirk_solver(Val(order)); dt = 0.001, adaptive = false)
 
+            @test sol.dense == true
             @test_nowarn sol(0.01)
             @test_nowarn sol(0.01; idxs = [1, 2])
             @test_nowarn sol(0.01; idxs = 1)
@@ -244,6 +246,7 @@ end
             sol = solve(prob_tp, MIRK6I(); dt = 0.001)
             sol_analytic = prob_tp_analytic(nothing, λ, 0.001)
 
+            @test sol.dense == true
             @test sol(0.001) ≈ sol_analytic atol = testTol
             @test sol(0.001; idxs = [1, 2]) ≈ sol_analytic atol = testTol
             @test sol(0.001; idxs = 1) ≈ sol_analytic[1] atol = testTol

@@ -93,6 +93,8 @@ end
         for stage in (3, 4, 5, 6, 7)
             sol = solve(prob1Arr[i], SOLVERS[stage], dt = 0.01)
             @test SciMLBase.successful_retcode(sol)
+            @test sol.dense == true
+            @test sol(0.503) ≈ f1_analytic(nothing, nothing, 0.503) atol = 1.0e-4
             @test sol.errors[:final] < 1.0e-4
         end
     end

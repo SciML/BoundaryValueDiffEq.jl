@@ -102,6 +102,7 @@ end
     @testset "Radau interpolations" begin
         @testset "Interpolation tests for RadauIIa$stage" for stage in (2, 3, 5, 7)
             @time sol = solve(prob_bvp_linear, radau_solver(Val(stage)); dt = 0.001)
+            @test sol.dense == true
             @test sol(0.001) ≈ [0.998687464, -1.312035941] atol = testTol
             @test sol(0.001; idxs = [1, 2]) ≈ [0.998687464, -1.312035941] atol = testTol
             @test sol(0.001; idxs = 1) ≈ 0.998687464 atol = testTol
