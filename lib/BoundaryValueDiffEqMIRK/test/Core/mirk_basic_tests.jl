@@ -537,6 +537,138 @@ end
     @test sol.prob.p ≈ [17.09658] atol = 1.0e-4
 end
 
+@testset "Test unknown parameters estimation with ODESolution initial guess" begin
+    tspan = (0.0, pi)
+    function f!(du, u, p, t)
+        du[1] = u[2]
+        du[2] = -(p[1] - 10 * cos(2 * t)) * u[1]
+    end
+    function bca!(res, u, p)
+        res[1] = u[2]
+        res[2] = u[1] - 1.0
+    end
+    function bcb!(res, u, p)
+        res[1] = u[2]
+    end
+    ts = collect(range(tspan...; length = 41))
+    guess = SciMLBase.build_solution(
+        SciMLBase.ODEProblem(f!, [1.0, 0.0], tspan, [15.0]), nothing, ts,
+        [[cos(4t), -4sin(4t)] for t in ts]
+    )
+    bvp = TwoPointBVProblem(
+        f!, (bca!, bcb!), guess, tspan, [15.0],
+        bcresid_prototype = (zeros(2), zeros(1)), tune_parameters = true
+    )
+
+    # The initial mesh is `guess.t`, so a `dt` that does not divide it must not matter.
+    @testset "solve kwargs: $kwargs" for kwargs in ((; dt = 0.05), (;))
+        sol = solve(bvp, MIRK4(); kwargs...)
+        @test SciMLBase.successful_retcode(sol)
+        @test sol.prob.p ≈ [17.09658] atol = 1.0e-4
+    end
+end
+
+@testset "Parameter tuning with an ODESolution guess mesh" begin
+    tspan = (0.0, 1.0)
+    f!(du, u, p, t) = (du[1] = p[1])
+    bca!(res, u, p) = (res[1] = u[1] - 1)
+    bcb!(res, u, p) = (res[1] = u[1] - 3)
+    p = [1.0]
+    ode = SciMLBase.ODEProblem(f!, [1.0], tspan, p)
+
+    for ts in ([0.1, 0.3, 0.5, 1.0], [0.0, 0.3, 0.5, 0.6])
+        guess = SciMLBase.build_solution(ode, nothing, ts, [[1 + t] for t in ts])
+        bvp = TwoPointBVProblem(
+            f!, (bca!, bcb!), guess, tspan, p;
+            bcresid_prototype = (zeros(1), zeros(1)), tune_parameters = true
+        )
+        @test_throws ArgumentError("The ODESolution initial guess must include both endpoints of `prob.tspan`.") solve(bvp, MIRK4())
+    end
+
+    ts = [0.0, 0.0, 0.25, 0.5, 1.0]
+    guess = SciMLBase.build_solution(ode, nothing, ts, [[1 + t] for t in ts])
+    bvp = TwoPointBVProblem(
+        f!, (bca!, bcb!), guess, tspan, p;
+        bcresid_prototype = (zeros(1), zeros(1)), tune_parameters = true
+    )
+    @test_throws ArgumentError("The ODESolution initial guess must have at least two strictly increasing saved times.") solve(bvp, MIRK4())
+
+    @testset "$(length(ts)) saved times with $op" for ts in (Float64[], [0.0]), op in (init, solve)
+        short_guess = SciMLBase.build_solution(ode, nothing, ts, Vector{Float64}[[1 + t] for t in ts])
+        short_bvp = remake(bvp; u0 = short_guess)
+        @test_throws ArgumentError("The ODESolution initial guess must have at least two strictly increasing saved times.") op(short_bvp, MIRK4())
+    end
+
+    ts = [0.0, 0.25, 0.5, 1.0]
+    guess = SciMLBase.build_solution(ode, nothing, ts, [[1 + t] for t in ts])
+    sol = solve(remake(bvp; u0 = guess), MIRK4())
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.prob.p ≈ [2.0]
+    @test sol(0.0)[1] ≈ 1.0
+    @test sol(0.0, Val{1})[1] ≈ 2.0
+end
+
+@testset "Fixed-mesh MIRK2 with an open-interval RHS" begin
+    function f!(du, u, p, t)
+        0.0 < t < 1.0 || throw(DomainError(t))
+        du[1] = u[2]
+        du[2] = 2.0
+        return nothing
+    end
+    bca!(res, u, p) = (res[1] = u[1] - 1)
+    bcb!(res, u, p) = (res[1] = u[1] - 2)
+    prob = TwoPointBVProblem(
+        f!, (bca!, bcb!), [1.0, 1.0], (0.0, 1.0);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    sol = solve(prob, MIRK2(); adaptive = false, dt = 0.25)
+    ts = collect(0.0:0.25:1.0)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.t == ts
+    @test sol.u ≈ [[1 + t^2, 2t] for t in ts]
+end
+
+@testset "Fixed-mesh MIRK2 interpolation query order" begin
+    function f!(du, u, p, t)
+        du[1] = 2.0
+        du[2] = -1.0
+        return nothing
+    end
+    bca!(res, u, p) = (res[1] = u[1] - 1)
+    bcb!(res, u, p) = (res[1] = u[2] - 2)
+    prob = TwoPointBVProblem(
+        f!, (bca!, bcb!), [1.0, 3.0], (0.0, 1.0);
+        bcresid_prototype = (zeros(1), zeros(1))
+    )
+    forward_sol = solve(prob, MIRK2(); adaptive = false, dt = 0.25)
+    reverse_sol = solve(prob, MIRK2(); adaptive = false, dt = 0.25)
+    @test SciMLBase.successful_retcode(forward_sol)
+    @test SciMLBase.successful_retcode(reverse_sol)
+
+    queries = ((1.0, Val{0}), (0.0, Val{1}), (0.125, Val{0}), (0.375, Val{1}))
+    forward_values = map(query -> forward_sol(query...), queries)
+    reverse_values = map(query -> reverse_sol(query...), reverse(queries))
+    @test forward_values == reverse(reverse_values)
+end
+
+@testset "Tuned MIRK RHS receives state-only buffers" begin
+    tspan = (0.0, 1.0)
+    f!(du, u, p, t) = (du[1] = p[1] * max(length(u), length(du)))
+    bca!(res, u, p) = (res[1] = u[1] - 1)
+    bcb!(res, u, p) = (res[1] = u[1] - 3)
+    p = [1.25]
+    ode = SciMLBase.ODEProblem(f!, [1.0], tspan, p)
+    ts = [0.0, 0.25, 0.5, 1.0]
+    guess = SciMLBase.build_solution(ode, nothing, ts, [[1 + t] for t in ts])
+    prob = TwoPointBVProblem(
+        f!, (bca!, bcb!), guess, tspan, p;
+        bcresid_prototype = (zeros(1), zeros(1)), tune_parameters = true
+    )
+    sol = solve(prob, MIRK4())
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.prob.p ≈ [2.0]
+end
+
 @testset "Test unknown parameters estimation with SciMLStructures" begin
     using BoundaryValueDiffEqMIRK, SciMLStructures, OptimizationIpopt
 

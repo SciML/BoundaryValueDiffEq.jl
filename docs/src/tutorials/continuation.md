@@ -53,3 +53,20 @@ There are several ways of providing initial guess in `BVProblem`/`TwoPointBVProb
  3. `DiffEqArray` from RecursiveArrayTools.jl.
  4. Function handle of the form `f(p, t)` for specifying initial guess on time span.
  5. `AbstractArray` represent only the possible initial condition.
+
+Parameter tuning with MIRK or FIRK requires an in-place RHS of the form
+`f!(du, u, p, t)`. Passing `f!` directly in the following one-state example
+preserves the `ODESolution` named `guess` as `prob.u0`.
+
+```julia
+prob = TwoPointBVProblem(
+    f!, (bca!, bcb!), guess, tspan, p;
+    bcresid_prototype = (zeros(1), zeros(1)), tune_parameters = true
+)
+```
+
+When tuning parameters on a problem whose `u0` retains the `ODESolution`,
+the saved states must be vectors. The saved mesh must have at least two
+strictly increasing times, with the first and last matching the endpoints of
+the BVP's `tspan`. An invalid saved mesh, including one with repeated times,
+raises an `ArgumentError`.

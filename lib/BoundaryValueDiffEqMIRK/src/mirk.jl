@@ -56,9 +56,7 @@ function SciMLBase.__init(
         optimize_kwargs = (; abstol), verbose = DEFAULT_VERBOSE, kwargs...
     )
     verbose_spec = _process_verbose_param(verbose)
-    @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
     iip = isinplace(prob)
-    diffcache = __cache_trait(alg.jac_alg)
     @assert (iip || isnothing(alg.optimize)) "Out-of-place constraints don't allow optimization solvers "
 
     tune_parameters = haskey(prob.kwargs, :tune_parameters)
@@ -77,6 +75,8 @@ function SciMLBase.__init(
         N,
         Nig,
         u0 = __extract_problem_details(prob; dt, check_positive_dt = true, tune_parameters)
+    @set! alg.jac_alg = concrete_jacobian_algorithm(alg.jac_alg, prob, alg)
+    diffcache = __cache_trait(alg.jac_alg)
     mesh = __extract_mesh(prob.u0, t₀, t₁, Nig)
     mesh_dt = diff(mesh)
 
@@ -186,7 +186,7 @@ function SciMLBase.__init(
         bc_wrapped = prob.f.bc
         if tune_parameters && SciMLStructures.isscimlstructure(prob.p)
             tunable_part, repack, _ = SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.p)
-            l_parameters = length(tunable_part)
+            nstate = N - length(tunable_part)
             f_wrapped = @closure (
                 du,
                 u,
@@ -194,14 +194,14 @@ function SciMLBase.__init(
                 t,
             ) -> begin
                 @inbounds @views begin
-                    _p = repack(u[(end - l_parameters + 1):end])
-                    prob.f(du, u, _p, t)
-                    fill!(du[(end - l_parameters + 1):end], zero(eltype(du)))
+                    _p = repack(u[(nstate + 1):end])
+                    prob.f(du[1:nstate], u[1:nstate], _p, t)
+                    fill!(du[(nstate + 1):end], zero(eltype(du)))
                 end
                 return nothing
             end
         elseif tune_parameters
-            l_parameters = length(prob.p)
+            nstate = N - length(prob.p)
             f_wrapped = @closure (
                 du,
                 u,
@@ -209,8 +209,8 @@ function SciMLBase.__init(
                 t,
             ) -> begin
                 @inbounds @views begin
-                    prob.f(du, u, u[(end - l_parameters + 1):end], t)
-                    fill!(du[(end - l_parameters + 1):end], zero(eltype(du)))
+                    prob.f(du[1:nstate], u[1:nstate], u[(nstate + 1):end], t)
+                    fill!(du[(nstate + 1):end], zero(eltype(du)))
                 end
                 return nothing
             end
