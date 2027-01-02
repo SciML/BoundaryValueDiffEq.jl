@@ -5,6 +5,9 @@ After we construct an interpolant, we use interp_eval to evaluate it.
 """
 @views function interp_eval!(y::AbstractArray, cache::MIRKCache, t, mesh, mesh_dt)
     i = interval(mesh, t)
+    # Like the solution interpolant, take the old knots from the saved nodes
+    iszero(t - mesh[i]) && return copyto!(y, cache.y₀.u[i])
+    iszero(t - mesh[i + 1]) && return copyto!(y, cache.y₀.u[i + 1])
     dt = mesh_dt[i]
     τ = (t - mesh[i]) / dt
     w, _ = interp_weights(τ, cache.alg)

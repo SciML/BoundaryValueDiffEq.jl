@@ -93,7 +93,7 @@ end
     τ = (t - id.t[i]) / dt
     w, _ = interp_weights(τ, id.alg)
     nx = min(id.nx, length(z))
-    __sum_interp_stages!(z[1:nx], id, i, w)
+    __sum_interp_stages!(z[1:nx], id, i, τ, w)
     z[1:nx] .= dt .* z[1:nx] .+ id.u[i][1:nx]
     return __interpolate_controls!(z, nx, id.u[i], id.u[i + 1], τ)
 end
@@ -104,18 +104,22 @@ end
     τ = (t - id.t[i]) / dt
     _, w′ = interp_weights(τ, id.alg)
     nx = min(id.nx, length(z))
-    __sum_interp_stages!(z[1:nx], id, i, w′)
+    __sum_interp_stages!(z[1:nx], id, i, τ, w′)
     ctrl = (nx + 1):length(z)
     z[ctrl] .= (id.u[i + 1][ctrl] .- id.u[i][ctrl]) ./ dt
     return z
 end
 
-@views function __sum_interp_stages!(z, id::MIRKInterpolation, i, w)
+@views function __sum_interp_stages!(z, id::MIRKInterpolation, i, τ, w)
     K = id.k_discrete[i]
-    KI = __extra_interp_stages(id, i)
     stage = size(K, 2)
     rows = 1:length(z)
     __maybe_matmul!(z, K[rows, :], w[1:stage])
+    # Do not build extra stages that carry no weight, since their RHS arguments can leave
+    # the domain. At a mesh node the expanded polynomials are zero only up to roundoff.
+    tol = iszero(τ) || isone(τ) ? cbrt(eps(float(typeof(τ)))) : zero(τ)
+    all(x -> abs(x) <= tol, w[(stage + 1):end]) && return z
+    KI = __extra_interp_stages(id, i)
     __maybe_matmul!(z, KI[rows, :], w[(stage + 1):end], true, true)
     return z
 end
@@ -137,7 +141,8 @@ function __build_interpolation(
     K = [copy(__interp_data(k, diffcache)) for k in cache.k_discrete]
     # An empty collection marks extra stages that are computed only for a queried interval.
     KI = lazy ? similar(cache.k_interp.u, 0) : copy.(cache.k_interp.u)
-    p = lazy && cache.p isa Array ? copy(cache.p) : cache.p
+    # Stages computed after `solve` returns must see the parameters used by the solve.
+    p = lazy ? deepcopy(cache.p) : cache.p
     return MIRKInterpolation{iip}(
         mesh, u, copy(cache.mesh_dt), K, KI, stage_nodes, cache.alg, cache.ITU,
         cache.f, p, __state_variable_count(cache, cache.M)

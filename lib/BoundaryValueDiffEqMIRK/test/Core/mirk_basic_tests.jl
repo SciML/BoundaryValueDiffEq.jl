@@ -806,6 +806,45 @@ end
     @test sol([1.0, 0.0]).u == reverse(sol.u)
     # The extra stage at t = 0.75 predicts x < 0 on this mesh.
     @test_throws DomainError sol(0.4)
+    # The extra stage has no weight in the endpoint derivatives.
+    exact_dx(t) = 2 * (t - 0.75) + 4 * (t - 0.75)^3
+    @test sol(0.0, Val{1}; idxs = 1) ≈ exact_dx(0.0) atol = 1.0e-10
+    @test sol(1.0, Val{1}; idxs = 1) ≈ exact_dx(1.0) atol = 1.0e-10
+    @test sol([0.0, 1.0], Val{1}; idxs = 1).u ≈ exact_dx.([0.0, 1.0]) atol = 1.0e-10
+end
+
+@testset "Fixed-mesh MIRK endpoint derivatives skip unweighted stages" begin
+    ncalls = Ref(0)
+    f!(du, u, p, t) = (ncalls[] += 1; du[1] = 2t; du[2] = 1; nothing)
+    bca!(r, u, p) = (r[1] = u[1]; nothing)
+    bcb!(r, u, p) = (r[1] = u[2] - 1; nothing)
+    prob = TwoPointBVProblem(f!, (bca!, bcb!), [0.0, 0.0], (0.0, 1.0); bcresid_prototype = (zeros(1), zeros(1)))
+    @testset "$(nameof(typeof(alg)))" for alg in (MIRK4(), MIRK6(), MIRK6I())
+        sol = solve(prob, alg; dt = 0.25, adaptive = false, abstol = 1.0e-10)
+        @test SciMLBase.successful_retcode(sol)
+        ncalls[] = 0
+        @test sol(sol.t, Val{1}; idxs = 1).u ≈ 2 .* sol.t atol = 1.0e-10
+        @test ncalls[] == 0
+    end
+end
+
+@testset "Fixed-mesh MIRK interpolation keeps the solved parameters" begin
+    f!(du, u, p, t) = (du[1] = 2 * p.rate[] * t; du[2] = 0; nothing)
+    bca!(r, u, p) = (r[1] = u[1]; nothing)
+    bcb!(r, u, p) = (r[1] = u[2]; nothing)
+    bc!(r, sol, p, t) = (r[1] = sol(0.0)[1]; r[2] = sol(1.0)[2]; nothing)
+    @testset "$kind" for kind in ("standard", "two-point")
+        p = (rate = Ref(1.0),)
+        prob = kind == "standard" ? BVProblem(f!, bc!, [0.0, 0.0], (0.0, 1.0), p) :
+            TwoPointBVProblem(f!, (bca!, bcb!), [0.0, 0.0], (0.0, 1.0), p; bcresid_prototype = (zeros(1), zeros(1)))
+        sol = solve(prob, MIRK4(); dt = 0.125, adaptive = false)
+        @test SciMLBase.successful_retcode(sol)
+        p.rate[] = 2.0
+        @test sol(0.37; idxs = 1) ≈ 0.37^2 atol = 1.0e-10
+        @test sol(0.37, Val{1}; idxs = 1) ≈ 0.74 atol = 1.0e-10
+        @test sol([0.37, 0.61]; idxs = 1).u ≈ [0.37, 0.61] .^ 2 atol = 1.0e-10
+        @test sol([0.37, 0.61], Val{1}; idxs = 1).u ≈ [0.74, 1.22] atol = 1.0e-10
+    end
 end
 
 @testset "Fixed-mesh MIRK stage times" begin
