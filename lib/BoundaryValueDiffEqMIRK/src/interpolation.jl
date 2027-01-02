@@ -245,19 +245,25 @@ end
 function (s::EvalSol{C})(tvals::AbstractArray{<:Number}) where {C <: MIRKCache}
     (; t, u, cache) = s
     (; alg, stage, k_discrete, k_interp, mesh_dt, M) = cache
-    # Quick handle for the case where tval is at the boundary
     zvals = [zero(last(u)) for _ in tvals]
+    isempty(tvals) && return zvals
     has_control = __has_control_variables(cache, length(first(zvals)))
     length_z = __state_variable_count(cache, length(first(zvals)))
-    for (i, tval) in enumerate(tvals)
-        (tval == t[1]) && return first(u)
-        (tval == t[end]) && return last(u)
+    for i in eachindex(zvals, tvals)
+        tval = tvals[i]
+        if tval == t[1]
+            zvals[i] = first(u)
+            continue
+        elseif tval == t[end]
+            zvals[i] = last(u)
+            continue
+        end
         ii = interval(t, tval)
         dt = mesh_dt[ii]
         τ = (tval - t[ii]) / dt
         w, _ = interp_weights(τ, alg)
-        K = __needs_diffcache(alg.jac_alg) ? @view(k_discrete[ii].du[:, 1:stage]) :
-            @view(k_discrete[ii][:, 1:stage])
+        K = __needs_diffcache(alg.jac_alg) ? @view(k_discrete[ii].du[1:length_z, 1:stage]) :
+            @view(k_discrete[ii][1:length_z, 1:stage])
         KI = @view(k_interp.u[ii][1:length_z, 1:(cache.ITU.s_star - stage)])
         __maybe_matmul!(@view(zvals[i][1:length_z]), K, @view(w[1:stage]))
         __maybe_matmul!(
@@ -278,15 +284,19 @@ end
 function (s::EvalSol{C})(tval::Number, ::Type{Val{1}}) where {C <: MIRKCache}
     (; t, cache) = s
     (; alg, stage, k_discrete, k_interp, mesh_dt) = cache
-    z′ = zeros(typeof(tval), cache.M)
+    T = promote_type(typeof(tval), eltype(cache))
+    z′ = zeros(T, cache.M)
+    length_z = __state_variable_count(cache, length(z′))
     ii = interval(t, tval)
     dt = mesh_dt[ii]
     τ = (tval - t[ii]) / dt
     _, w′ = interp_weights(τ, alg)
-    __maybe_matmul!(z′, @view(k_discrete[ii].du[:, 1:stage]), @view(w′[1:stage]))
+    K = __needs_diffcache(alg.jac_alg) ? @view(k_discrete[ii].du[1:length_z, 1:stage]) :
+        @view(k_discrete[ii][1:length_z, 1:stage])
+    KI = @view(k_interp.u[ii][1:length_z, 1:(cache.ITU.s_star - stage)])
+    __maybe_matmul!(@view(z′[1:length_z]), K, @view(w′[1:stage]))
     __maybe_matmul!(
-        z′, @view(k_interp.u[ii][:, 1:(cache.ITU.s_star - stage)]), @view(w′[(stage + 1):cache.ITU.s_star]),
-        true, true
+        @view(z′[1:length_z]), KI, @view(w′[(stage + 1):cache.ITU.s_star]), true, true
     )
     return z′
 end
@@ -402,52 +412,164 @@ always update the intermediate solution with discrete solution + discrete stages
     return EvalSol(u.u, eval_sol.t, cache)
 end
 
-"""
-Construct n root-finding problems and solve them to find the critical points with continuous derivative polynomials
-"""
-function __construct_then_solve_root_problem(sol::EvalSol{C}, tspan::Tuple) where {
-        C <:
-        MIRKCache,
-    }
-    n = first(size(sol))
-    nlprobs = Vector{SciMLBase.NonlinearProblem}(undef, n)
-    nlsols = Vector{SciMLBase.NonlinearSolution}(undef, length(nlprobs))
-    nlsolve_alg = __FastShortcutNonlinearPolyalg(eltype(sol.cache))
-    for i in 1:n
-        f = @closure (t, p) -> sol(t, Val{1})[i]
-        nlprob = NonlinearProblem(f, sol.cache.prob.u0[i], tspan)
-        nlsols[i] = solve(nlprob, nlsolve_alg)
-    end
-    return nlsols
+function __clamp_tspan(sol::EvalSol, tspan::Tuple)
+    T = float(promote_type(eltype(sol.t), eltype(sol.cache)))
+    t_lo, t_hi = minmax(T(first(sol.t)), T(last(sol.t)))
+    ta, tb = minmax(T(tspan[1]), T(tspan[2]))
+    return clamp(ta, t_lo, t_hi), clamp(tb, t_lo, t_hi)
 end
 
-# It turns out the critical points can't cover all possible maximum/minimum values
-# especially when the solution are monotonic, we still need to compare the extremes with
-# value at critical points to find the maximum/minimum
+@inline function __eval_deriv_component(
+        sol::EvalSol{C}, ii::Int, j::Int, tval::T
+    ) where {C <: MIRKCache, T}
+    (; t, cache) = sol
+    (; alg, stage, k_discrete, k_interp, mesh_dt) = cache
+    s_star = cache.ITU.s_star
+    τ = (tval - T(t[ii])) / T(mesh_dt[ii])
+    _, w′ = interp_weights(τ, alg)
+    K = __needs_diffcache(alg.jac_alg) ? k_discrete[ii].du : k_discrete[ii]
+    KI = k_interp.u[ii]
+    val = zero(T)
+    @inbounds for r in 1:stage
+        val += T(K[j, r]) * T(w′[r])
+    end
+    @inbounds for r in 1:(s_star - stage)
+        val += T(KI[j, r]) * T(w′[stage + r])
+    end
+    return val
+end
+
+function __bracketed_root(
+        sol::EvalSol{C}, ii::Int, j::Int, a::T, b::T, fa::T, fb::T; maxiters::Int = 160
+    ) where {C <: MIRKCache, T}
+    tol = 4 * eps(T) * max(one(T), abs(a), abs(b))
+    x0, f0 = a, fa
+    x1, f1 = b, fb
+    steps_since_shrink = 0
+    for _ in 1:maxiters
+        mid = (a + b) / 2
+        if (b - a) <= tol || mid <= a || mid >= b
+            return mid
+        end
+        if steps_since_shrink >= 2
+            c = mid
+            steps_since_shrink = 0
+        else
+            denom = f1 - f0
+            c = (isfinite(denom) && !iszero(denom)) ?
+                x1 - f1 * (x1 - x0) / denom : mid
+            if !(a < c < b)
+                c = mid
+            end
+        end
+        fc = __eval_deriv_component(sol, ii, j, c)
+        if iszero(fc) || !isfinite(fc)
+            return c
+        end
+        x0, f0 = x1, f1
+        x1, f1 = c, fc
+        old_w = b - a
+        if (fa > 0 && fc < 0) || (fa < 0 && fc > 0)
+            b, fb = c, fc
+        else
+            a, fa = c, fc
+        end
+        steps_since_shrink = (b - a) <= old_w / 2 ? 0 : steps_since_shrink + 1
+    end
+    return (a + b) / 2
+end
+
+function __scan_derivative_segment!(
+        roots::Vector{T}, sol::EvalSol{C}, ii::Int, n_state::Int,
+        a::T, b::T, da, db, ta::T, tb::T
+    ) where {C <: MIRKCache, T}
+    for j in 1:n_state
+        fa = T(da[j])
+        fb = T(db[j])
+        (isfinite(fa) && isfinite(fb)) || continue
+        if iszero(fb) && !iszero(fa) && b < tb
+            push!(roots, b)
+        elseif iszero(fa) && !iszero(fb) && a > ta && (isempty(roots) || last(roots) != a)
+            push!(roots, a)
+        elseif (fa > 0 && fb < 0) || (fa < 0 && fb > 0)
+            push!(roots, __bracketed_root(sol, ii, j, a, b, fa, fb))
+        end
+    end
+    return roots
+end
+
+function __find_critical_points(sol::EvalSol{C}, ta::T, tb::T) where {C <: MIRKCache, T}
+    mesh = sol.t
+    i_start = interval(mesh, ta)
+    i_end = interval(mesh, tb)
+    roots = T[]
+    d_prev = sol(ta, Val{1})
+    n_state = __state_variable_count(sol.cache, length(d_prev))
+    prev_t = ta
+    for i in i_start:i_end
+        lo = max(T(mesh[i]), ta)
+        hi = min(T(mesh[i + 1]), tb)
+        lo < hi || continue
+        mid = (lo + hi) / 2
+        if mid > lo && mid < hi
+            d_mid = sol(mid, Val{1})
+            __scan_derivative_segment!(
+                roots, sol, i, n_state, prev_t, mid, d_prev, d_mid, ta, tb
+            )
+            prev_t = mid
+            d_prev = d_mid
+        end
+        d_hi = sol(hi, Val{1})
+        __scan_derivative_segment!(
+            roots, sol, i, n_state, prev_t, hi, d_prev, d_hi, ta, tb
+        )
+        prev_t = hi
+        d_prev = d_hi
+    end
+    return roots
+end
+
+@inline function __update_extremum(best, vals, op::F) where {F}
+    for v in vals
+        if op(v, best)
+            best = v
+        end
+    end
+    return best
+end
+
+function __extremum_sol(sol::EvalSol{C}, tspan::Tuple, op::F) where {C <: MIRKCache, F}
+    ta, tb = __clamp_tspan(sol, tspan)
+    va = sol(ta)
+    best = __update_extremum(first(va), va, op)
+    ta == tb && return best
+    mesh = sol.t
+    for k in eachindex(mesh, sol.u)
+        tk = mesh[k]
+        if ta < tk < tb
+            best = __update_extremum(best, sol.u[k], op)
+        end
+    end
+    for tc in __find_critical_points(sol, ta, tb)
+        best = __update_extremum(best, sol(tc), op)
+    end
+    best = __update_extremum(best, sol(tb), op)
+    return best
+end
 
 """
     maxsol(sol::EvalSol, tspan::Tuple)
 
 Find the maximum of the solution over the time span `tspan`.
 """
-function maxsol(sol::EvalSol{C}, tspan::Tuple) where {C <: MIRKCache}
-    nlsols = __construct_then_solve_root_problem(sol, tspan)
-    tvals = map(nlsol -> (SciMLBase.successful_retcode(nlsol); return nlsol.u), nlsols)
-    u = sol(tvals)
-    return max(maximum(sol), maximum(Iterators.flatten(u)))
-end
+maxsol(sol::EvalSol{C}, tspan::Tuple) where {C <: MIRKCache} = __extremum_sol(sol, tspan, >)
 
 """
     minsol(sol::EvalSol, tspan::Tuple)
 
 Find the minimum of the solution over the time span `tspan`.
 """
-function minsol(sol::EvalSol{C}, tspan::Tuple) where {C <: MIRKCache}
-    nlsols = __construct_then_solve_root_problem(sol, tspan)
-    tvals = map(nlsol -> (SciMLBase.successful_retcode(nlsol); return nlsol.u), nlsols)
-    u = sol(tvals)
-    return min(minimum(sol), minimum(Iterators.flatten(u)))
-end
+minsol(sol::EvalSol{C}, tspan::Tuple) where {C <: MIRKCache} = __extremum_sol(sol, tspan, <)
 
 """
     interp_weights(τ, alg)
