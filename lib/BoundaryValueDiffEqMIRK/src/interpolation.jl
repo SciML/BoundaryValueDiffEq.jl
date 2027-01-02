@@ -1,18 +1,34 @@
 # MIRK Interpolation
-@concrete struct MIRKInterpolation <: AbstractDiffEqInterpolation
+@concrete struct MIRKInterpolation{iip} <: AbstractDiffEqInterpolation
     t
     u
-    cache
+    mesh_dt
+    k_discrete
+    k_interp
+    stage_nodes
+    alg
+    tableau
+    f
+    p
+    nx::Int
 end
 
 function SciMLBase.interp_summary(interp::MIRKInterpolation)
-    return "MIRK Order $(interp.cache.order) Interpolation"
+    return "MIRK Order $(alg_order(interp.alg)) Interpolation"
 end
 
 __has_control_variables(cache::MIRKCache, length_z) = !isnothing(cache.f_prototype) &&
     length(cache.f_prototype) < length_z
 __state_variable_count(cache::MIRKCache, length_z) = __has_control_variables(cache, length_z) ?
     length(cache.f_prototype) : length_z
+
+# Controls have no ODE, so they are piecewise linear on the mesh. Fill the control entries
+# of `z` at relative position `τ` of a subinterval; a no-op without control variables.
+@views function __interpolate_controls!(z, nx, uₗ, uᵣ, τ)
+    ctrl = (nx + 1):length(z)
+    z[ctrl] .= (1 - τ) .* uₗ[ctrl] .+ τ .* uᵣ[ctrl]
+    return z
+end
 
 function (id::MIRKInterpolation)(tvals, idxs, deriv, p, continuity::Symbol = :left)
     return interpolation(tvals, id, idxs, deriv, p, continuity)
@@ -27,8 +43,7 @@ end
         tvals, id::MIRKInterpolation, idxs, deriv,
         p, continuity::Symbol = :left
     )
-    (; t, u, cache) = id
-    (; mesh, mesh_dt) = cache
+    (; t, u) = id
     tdir = sign(t[end] - t[1])
     idx = sortperm(tvals, rev = tdir < 0)
 
@@ -41,9 +56,7 @@ end
     end
 
     for j in idx
-        z = similar(cache.fᵢ₂_cache)
-        interpolant!(z, id, cache, tvals[j], mesh, mesh_dt, deriv)
-        vals[j] = idxs !== nothing ? z[idxs] : z
+        vals[j] = interpolation(tvals[j], id, idxs, deriv, p, continuity)
     end
     return DiffEqArray(vals, tvals)
 end
@@ -52,15 +65,12 @@ end
         vals, tvals, id::MIRKInterpolation, idxs,
         deriv, p, continuity::Symbol = :left
     )
-    (; t, cache) = id
-    (; mesh, mesh_dt) = cache
+    t = id.t
     tdir = sign(t[end] - t[1])
     idx = sortperm(tvals, rev = tdir < 0)
 
     for j in idx
-        z = similar(id.u[1])
-        interpolant!(z, id, cache, tvals[j], mesh, mesh_dt, deriv)
-        vals[j] = z
+        vals[j] = interpolation(tvals[j], id, idxs, deriv, p, continuity)
     end
     return
 end
@@ -70,140 +80,74 @@ end
         deriv, p, continuity::Symbol = :left
     )
     z = similar(id.u[1])
-    interpolant!(z, id, id.cache, tval, id.cache.mesh, id.cache.mesh_dt, deriv)
+    interpolant!(z, id, tval, deriv)
     return idxs !== nothing ? z[idxs] : z
 end
 
-@inline function interpolant!(
-        z::AbstractArray, id::MIRKInterpolation, cache::MIRKCache, t, mesh, mesh_dt, T::Type{Val{0}}
-    )
-    i = interval(mesh, t)
-    dt = mesh_dt[i]
-    τ = (t - mesh[i]) / dt
-    w, _ = interp_weights(τ, cache.alg)
-    return sum_stages!(z, id, cache, w, i, τ, T)
+@views function interpolant!(z, id::MIRKInterpolation, t, ::Type{Val{0}})
+    i = interval(id.t, t)
+    iszero(t - id.t[i]) && return copyto!(z, id.u[i])
+    iszero(t - id.t[i + 1]) && return copyto!(z, id.u[i + 1])
+
+    dt = id.mesh_dt[i]
+    τ = (t - id.t[i]) / dt
+    w, _ = interp_weights(τ, id.alg)
+    nx = min(id.nx, length(z))
+    __sum_interp_stages!(z[1:nx], id, i, τ, w)
+    z[1:nx] .= dt .* z[1:nx] .+ id.u[i][1:nx]
+    return __interpolate_controls!(z, nx, id.u[i], id.u[i + 1], τ)
 end
 
-@inline function interpolant!(
-        dz::AbstractArray, id::MIRKInterpolation,
-        cache::MIRKCache, t, mesh, mesh_dt, T::Type{Val{1}}
-    )
-    i = interval(mesh, t)
-    dt = mesh_dt[i]
-    τ = (t - mesh[i]) / dt
-    _, w′ = interp_weights(τ, cache.alg)
-    return sum_stages!(dz, id, cache, w′, i, τ, T)
+@views function interpolant!(z, id::MIRKInterpolation, t, ::Type{Val{1}})
+    i = interval(id.t, t)
+    dt = id.mesh_dt[i]
+    τ = (t - id.t[i]) / dt
+    _, w′ = interp_weights(τ, id.alg)
+    nx = min(id.nx, length(z))
+    __sum_interp_stages!(z[1:nx], id, i, τ, w′)
+    ctrl = (nx + 1):length(z)
+    z[ctrl] .= (id.u[i + 1][ctrl] .- id.u[i][ctrl]) ./ dt
+    return z
 end
 
-@views function sum_stages!(
-        z::AbstractArray, id::MIRKInterpolation,
-        cache::MIRKCache{iip, T, use_both, DiffCacheNeeded},
-        w, i::Int, τ, ::Type{Val{0}}
-    ) where {iip, T, use_both}
-    (; stage, k_discrete, k_interp, M) = cache
-    (; s_star) = cache.ITU
-    dt = cache.mesh_dt[i]
-
-    has_control = __has_control_variables(cache, length(z))
-
-    # state variables have their interpolation polynomials
-    length_z = __state_variable_count(cache, length(z))
-    z .= zero(z)
-    __maybe_matmul!(z[1:length_z], k_discrete[i].du[1:length_z, 1:stage], w[1:stage])
-    __maybe_matmul!(
-        z[1:length_z], k_interp.u[i][1:length_z, 1:(s_star - stage)],
-        w[(stage + 1):s_star], true, true
-    )
-
-    # control variable just use linear interpolation
-    if has_control
-        inc = τ / dt .* (id.u[i + 1] .- id.u[i])
-        copyto!(z, (length_z + 1):M, inc, (length_z + 1):M)
-    end
-    z .= z .* dt .+ id.u[i]
-
-    return nothing
-end
-@views function sum_stages!(
-        z::AbstractArray, id::MIRKInterpolation,
-        cache::MIRKCache{iip, T, use_both, NoDiffCacheNeeded},
-        w, i::Int, τ, ::Type{Val{0}}
-    ) where {iip, T, use_both}
-    (; stage, k_discrete, k_interp, M) = cache
-    (; s_star) = cache.ITU
-    dt = cache.mesh_dt[i]
-
-    has_control = __has_control_variables(cache, length(z))
-    length_z = __state_variable_count(cache, length(z))
-
-    z .= zero(z)
-    __maybe_matmul!(z[1:length_z], k_discrete[i][1:length_z, 1:stage], w[1:stage])
-    __maybe_matmul!(
-        z[1:length_z], k_interp.u[i][1:length_z, 1:(s_star - stage)],
-        w[(stage + 1):s_star], true, true
-    )
-
-    # control variable just use linear interpolation
-    if has_control
-        inc = τ / dt .* (id.u[i + 1] .- id.u[i])
-        copyto!(z, (length_z + 1):M, inc, (length_z + 1):M)
-    end
-
-    z .= z .* dt .+ id.u[i]
-
-    return nothing
+@views function __sum_interp_stages!(z, id::MIRKInterpolation, i, τ, w)
+    K = id.k_discrete[i]
+    stage = size(K, 2)
+    rows = 1:length(z)
+    __maybe_matmul!(z, K[rows, :], w[1:stage])
+    # Do not build extra stages that carry no weight, since their RHS arguments can leave
+    # the domain. At a mesh node the expanded polynomials are zero only up to roundoff.
+    tol = iszero(τ) || isone(τ) ? cbrt(eps(float(typeof(τ)))) : zero(τ)
+    all(x -> abs(x) <= tol, w[(stage + 1):end]) && return z
+    KI = __extra_interp_stages(id, i)
+    __maybe_matmul!(z, KI[rows, :], w[(stage + 1):end], true, true)
+    return z
 end
 
-@views function sum_stages!(
-        z′, id::MIRKInterpolation, cache::MIRKCache{iip, T, use_both, DiffCacheNeeded},
-        w′, i::Int, τ, ::Type{Val{1}}
-    ) where {iip, T, use_both}
-    (; stage, k_discrete, k_interp, M) = cache
-    (; s_star) = cache.ITU
-    has_control = __has_control_variables(cache, length(z′))
-    length_z = __state_variable_count(cache, length(z′))
-
-    z′ .= zero(z′)
-    __maybe_matmul!(z′[1:length_z], k_discrete[i].du[1:length_z, 1:stage], w′[1:stage])
-    __maybe_matmul!(
-        z′[1:length_z], k_interp.u[i][1:length_z, 1:(s_star - stage)],
-        w′[(stage + 1):s_star], true, true
+function __extra_interp_stages(id::MIRKInterpolation{iip}, i) where {iip}
+    isempty(id.k_interp) || return id.k_interp[i]
+    K = id.k_discrete[i]
+    KI = similar(K, size(K, 1), id.tableau.s_star - size(K, 2))
+    uₗ, uᵣ = id.stage_nodes[i], id.stage_nodes[i + 1]
+    return __interp_setup_interval!(
+        KI, similar(uₗ), K, uₗ, uᵣ, id.t[i], id.mesh_dt[i], id.f, id.p, id.tableau, id.nx,
+        Val(iip)
     )
-
-    # control variable just use linear interpolation
-    if has_control
-        inc = (id.u[i + 1] .- id.u[i]) ./ cache.mesh_dt[i]
-        copyto!(z′, (length_z + 1):M, inc, (length_z + 1):M)
-    end
-
-    return nothing
-end
-@views function sum_stages!(
-        z′, id::MIRKInterpolation, cache::MIRKCache{iip, T, use_both, NoDiffCacheNeeded},
-        w′, i::Int, τ, ::Type{Val{1}}
-    ) where {iip, T, use_both}
-    (; stage, k_discrete, k_interp, M) = cache
-    (; s_star) = cache.ITU
-    has_control = __has_control_variables(cache, length(z′))
-    length_z = __state_variable_count(cache, length(z′))
-
-    z′ .= zero(z′)
-    __maybe_matmul!(z′[1:length_z], k_discrete[i][1:length_z, 1:stage], w′[1:stage])
-    __maybe_matmul!(
-        z′[1:length_z], k_interp.u[i][1:length_z, 1:(s_star - stage)],
-        w′[(stage + 1):s_star], true, true
-    )
-
-    # control variable just use linear interpolation
-    if has_control
-        inc = (id.u[i + 1] .- id.u[i]) ./ cache.mesh_dt[i]
-        copyto!(z′, (length_z + 1):M, inc, (length_z + 1):M)
-    end
-
-    return nothing
 end
 
-@inline __build_interpolation(cache::MIRKCache, u::AbstractVector) = MIRKInterpolation(cache.mesh, u, cache)
+function __build_interpolation(
+        cache::MIRKCache{iip, T, use_both, diffcache}, mesh, u, stage_nodes, lazy
+    ) where {iip, T, use_both, diffcache}
+    K = [copy(__interp_data(k, diffcache)) for k in cache.k_discrete]
+    # An empty collection marks extra stages that are computed only for a queried interval.
+    KI = lazy ? similar(cache.k_interp.u, 0) : copy.(cache.k_interp.u)
+    # Stages computed after `solve` returns must see the parameters used by the solve.
+    p = lazy ? deepcopy(cache.p) : cache.p
+    return MIRKInterpolation{iip}(
+        mesh, u, copy(cache.mesh_dt), K, KI, stage_nodes, cache.alg, cache.ITU,
+        cache.f, p, __state_variable_count(cache, cache.M)
+    )
+end
 
 """
     EvalSol
@@ -291,84 +235,44 @@ function (s::EvalSol{C})(tval::Number, ::Type{Val{1}}) where {C <: MIRKCache}
     return z′
 end
 
-"""
-    interp_setup!(cache::MIRKCache)
+__interp_data(x, ::Type{DiffCacheNeeded}) = x.du
+__interp_data(x, ::Type{NoDiffCacheNeeded}) = x
 
-`interp_setup!` prepare the extra stages in `ki_interp`` for interpolant construction.
-Here, the `ki_interp`` is the stages in one subinterval.
-"""
-@views function interp_setup!(
-        cache::MIRKCache{
-            iip, T, use_both, DiffCacheNeeded,
-        }
-    ) where {iip, T, use_both}
-    (; x_star, s_star, c_star, v_star) = cache.ITU
-    (; k_interp, k_discrete, f, stage, new_stages, y, p, mesh, mesh_dt) = cache
-    for r in 1:(s_star - stage)
-        idx₁ = ((1:stage) .- 1) .* (s_star - stage) .+ r
-        idx₂ = ((1:(r - 1)) .+ stage .- 1) .* (s_star - stage) .+ r
-        for j in eachindex(k_discrete)
-            __maybe_matmul!(new_stages.u[j], k_discrete[j].du[:, 1:stage], x_star[idx₁])
-        end
-        if r > 1
-            for j in eachindex(k_interp.u)
-                __maybe_matmul!(
-                    new_stages.u[j], k_interp.u[j][:, 1:(r - 1)], x_star[idx₂], T(1), T(1)
-                )
-            end
-        end
-        for i in eachindex(new_stages.u)
-            new_stages.u[i] .= new_stages.u[i] .* mesh_dt[i] .+
-                (1 - v_star[r]) .* vec(y[i].du) .+
-                v_star[r] .* vec(y[i + 1].du)
-            if iip
-                f(k_interp.u[i][:, r], new_stages.u[i], p, mesh[i] + c_star[r] * mesh_dt[i])
-            else
-                k_interp.u[i][:, r] .= f(
-                    new_stages.u[i], p, mesh[i] +
-                        c_star[r] * mesh_dt[i]
-                )
-            end
-        end
+function interp_setup!(cache::MIRKCache{iip, T, use_both, diffcache}) where {iip, T, use_both, diffcache}
+    (; k_interp, k_discrete, f, new_stages, y, p, mesh, mesh_dt, ITU) = cache
+    nx = __state_variable_count(cache, cache.M)
+    for i in eachindex(k_interp.u)
+        __interp_setup_interval!(
+            k_interp.u[i], new_stages.u[i], __interp_data(k_discrete[i], diffcache),
+            __interp_data(y[i], diffcache), __interp_data(y[i + 1], diffcache),
+            mesh[i], mesh_dt[i], f, p, ITU, nx, Val(iip)
+        )
     end
-
     return k_interp
 end
-@views function interp_setup!(
-        cache::MIRKCache{
-            iip, T, use_both, NoDiffCacheNeeded,
-        }
-    ) where {iip, T, use_both}
-    (; x_star, s_star, c_star, v_star) = cache.ITU
-    (; k_interp, k_discrete, f, stage, new_stages, y, p, mesh, mesh_dt) = cache
-    for r in 1:(s_star - stage)
-        idx₁ = ((1:stage) .- 1) .* (s_star - stage) .+ r
-        idx₂ = ((1:(r - 1)) .+ stage .- 1) .* (s_star - stage) .+ r
-        for j in eachindex(k_discrete)
-            __maybe_matmul!(new_stages.u[j], k_discrete[j][:, 1:stage], x_star[idx₁])
-        end
+
+@views function __interp_setup_interval!(
+        KI, z, K, uₗ, uᵣ, t, dt, f, p, tableau, nx, ::Val{iip}
+    ) where {iip}
+    (; x_star, c_star, v_star) = tableau
+    stage, extra = size(K, 2), size(KI, 2)
+    rows = 1:nx
+    for r in 1:extra
+        idx = r:extra:length(x_star)
+        __maybe_matmul!(z[rows], K[rows, :], x_star[idx[1:stage]])
         if r > 1
-            for j in eachindex(k_interp.u)
-                __maybe_matmul!(
-                    new_stages.u[j], k_interp.u[j][:, 1:(r - 1)], x_star[idx₂], T(1), T(1)
-                )
-            end
+            __maybe_matmul!(z[rows], KI[rows, 1:(r - 1)], x_star[idx[(stage + 1):(stage + r - 1)]], true, true)
         end
-        for i in eachindex(new_stages.u)
-            new_stages.u[i] .= new_stages.u[i] .* mesh_dt[i] .+
-                (1 - v_star[r]) .* vec(y[i]) .+ v_star[r] .* vec(y[i + 1])
-            if iip
-                f(k_interp.u[i][:, r], new_stages.u[i], p, mesh[i] + c_star[r] * mesh_dt[i])
-            else
-                k_interp.u[i][:, r] .= f(
-                    new_stages.u[i], p, mesh[i] +
-                        c_star[r] * mesh_dt[i]
-                )
-            end
+        z[rows] .= dt .* z[rows] .+ (1 - v_star[r]) .* uₗ[rows] .+ v_star[r] .* uᵣ[rows]
+        __interpolate_controls!(z, nx, uₗ, uᵣ, c_star[r])
+        t_stage = t + c_star[r] * dt
+        if iip
+            f(KI[:, r], z, p, t_stage)
+        else
+            KI[:, r] .= f(z, p, t_stage)
         end
     end
-
-    return k_interp
+    return KI
 end
 
 """

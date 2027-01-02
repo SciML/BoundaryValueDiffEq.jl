@@ -766,6 +766,138 @@ end
     @test sol.u[end][1:2] ≈ a2 atol = 1.0e-8
 end
 
+@testset "Fixed-mesh two-point MIRK interpolation" begin
+    bca(u, p) = [u[1] - 1]
+    bcb(u, p) = [u[1] - cos(1.0)]
+    bca!(r, u, p) = (r[1] = u[1] - 1; nothing)
+    bcb!(r, u, p) = (r[1] = u[1] - cos(1.0); nothing)
+    guess, tspan = [1.0, 0.0], (0.0, 1.0)
+    iip = TwoPointBVProblem(f2!, (bca!, bcb!), guess, tspan; bcresid_prototype = (zeros(1), zeros(1)))
+    oop = TwoPointBVProblem(f2, (bca, bcb), guess, tspan)
+
+    @testset "$kind" for (kind, prob) in (("in-place", iip), ("out-of-place", oop))
+        sol = solve(prob, MIRK4(); dt = 0.1, adaptive = false, abstol = 1.0e-10)
+        @test SciMLBase.successful_retcode(sol)
+        @test length(sol.t) == 11
+        @test sol(0.37) ≈ [cos(0.37), -sin(0.37)] atol = 1.0e-6
+        @test sol(0.37, Val{1}) ≈ [-sin(0.37), -cos(0.37)] atol = 1.0e-6
+    end
+end
+
+@testset "Fixed-mesh MIRK4 preserves positive-state mesh solution" begin
+    exact_x(t) = 0.01 + (t - 0.75)^2 + (t - 0.75)^4
+    function f!(du, u, p, t)
+        du[1] = 2 * (t - 0.75) + 4 * (t - 0.75)^3
+        du[2] = sqrt(u[1])
+        return nothing
+    end
+    bca!(r, u, p) = (r[1] = u[1] - exact_x(0.0); r[2] = u[2]; nothing)
+    bcb!(r, u, p) = nothing
+    prob = TwoPointBVProblem(
+        f!, (bca!, bcb!), [exact_x(0.0), 0.0], (0.0, 1.0);
+        bcresid_prototype = (zeros(2), zeros(0))
+    )
+    sol = solve(prob, MIRK4(); dt = 1.0, adaptive = false)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol.t == [0.0, 1.0]
+    @test first.(sol.u) ≈ exact_x.(sol.t) atol = 1.0e-8
+    @test sol(0.0) == sol.u[1]
+    @test sol(1.0) == sol.u[end]
+    @test sol([1.0, 0.0]).u == reverse(sol.u)
+    # The extra stage at t = 0.75 predicts x < 0 on this mesh.
+    @test_throws DomainError sol(0.4)
+    # The extra stage has no weight in the endpoint derivatives.
+    exact_dx(t) = 2 * (t - 0.75) + 4 * (t - 0.75)^3
+    @test sol(0.0, Val{1}; idxs = 1) ≈ exact_dx(0.0) atol = 1.0e-10
+    @test sol(1.0, Val{1}; idxs = 1) ≈ exact_dx(1.0) atol = 1.0e-10
+    @test sol([0.0, 1.0], Val{1}; idxs = 1).u ≈ exact_dx.([0.0, 1.0]) atol = 1.0e-10
+end
+
+@testset "Fixed-mesh MIRK endpoint derivatives skip unweighted stages" begin
+    ncalls = Ref(0)
+    f!(du, u, p, t) = (ncalls[] += 1; du[1] = 2t; du[2] = 1; nothing)
+    bca!(r, u, p) = (r[1] = u[1]; nothing)
+    bcb!(r, u, p) = (r[1] = u[2] - 1; nothing)
+    prob = TwoPointBVProblem(f!, (bca!, bcb!), [0.0, 0.0], (0.0, 1.0); bcresid_prototype = (zeros(1), zeros(1)))
+    @testset "$(nameof(typeof(alg)))" for alg in (MIRK4(), MIRK6(), MIRK6I())
+        sol = solve(prob, alg; dt = 0.25, adaptive = false, abstol = 1.0e-10)
+        @test SciMLBase.successful_retcode(sol)
+        ncalls[] = 0
+        @test sol(sol.t, Val{1}; idxs = 1).u ≈ 2 .* sol.t atol = 1.0e-10
+        @test ncalls[] == 0
+    end
+end
+
+@testset "Fixed-mesh MIRK interpolation keeps the solved parameters" begin
+    f!(du, u, p, t) = (du[1] = 2 * p.rate[] * t; du[2] = 0; nothing)
+    bca!(r, u, p) = (r[1] = u[1]; nothing)
+    bcb!(r, u, p) = (r[1] = u[2]; nothing)
+    bc!(r, sol, p, t) = (r[1] = sol(0.0)[1]; r[2] = sol(1.0)[2]; nothing)
+    @testset "$kind" for kind in ("standard", "two-point")
+        p = (rate = Ref(1.0),)
+        prob = kind == "standard" ? BVProblem(f!, bc!, [0.0, 0.0], (0.0, 1.0), p) :
+            TwoPointBVProblem(f!, (bca!, bcb!), [0.0, 0.0], (0.0, 1.0), p; bcresid_prototype = (zeros(1), zeros(1)))
+        sol = solve(prob, MIRK4(); dt = 0.125, adaptive = false)
+        @test SciMLBase.successful_retcode(sol)
+        p.rate[] = 2.0
+        @test sol(0.37; idxs = 1) ≈ 0.37^2 atol = 1.0e-10
+        @test sol(0.37, Val{1}; idxs = 1) ≈ 0.74 atol = 1.0e-10
+        @test sol([0.37, 0.61]; idxs = 1).u ≈ [0.37, 0.61] .^ 2 atol = 1.0e-10
+        @test sol([0.37, 0.61], Val{1}; idxs = 1).u ≈ [0.74, 1.22] atol = 1.0e-10
+    end
+end
+
+@testset "Fixed-mesh MIRK stage times" begin
+    f(u, p, t) = [2t, 1]
+    f!(du, u, p, t) = (du[1] = 2t; du[2] = 1; nothing)
+    bca(u, p) = [u[1] - 0.25^2]
+    bcb(u, p) = [u[2]]
+    bca!(r, u, p) = (r[1] = u[1] - 0.25^2; nothing)
+    bcb!(r, u, p) = (r[1] = u[2]; nothing)
+    tspan = (0.25, 1.25)
+    iip = TwoPointBVProblem(f!, (bca!, bcb!), [0.25^2, 0.0], tspan; bcresid_prototype = (zeros(1), zeros(1)))
+    oop = TwoPointBVProblem(f, (bca, bcb), [0.25^2, 0.0], tspan)
+    ts = [1.25, 0.39, 0.75, 1.04, 0.25, 0.42]
+    @testset "$(nameof(typeof(alg)))" for alg in (MIRK2(), MIRK3(), MIRK4(), MIRK5(), MIRK6(), MIRK6I())
+        for prob in (iip, oop)
+            sol = solve(prob, alg; dt = 0.125, adaptive = false, abstol = 1.0e-10)
+            @test SciMLBase.successful_retcode(sol)
+            @test sol(sol.t).u == sol.u
+            @test sol(ts; idxs = 1).u ≈ ts .^ 2 atol = 1.0e-10
+            @test sol(ts, Val{1}; idxs = 1).u ≈ 2 .* ts atol = 1.0e-10
+            @test sol(0.39, Val{1}; idxs = 1) ≈ 0.78 atol = 1.0e-10
+            out = similar(ts)
+            sol(out, ts; idxs = 1)
+            @test out ≈ ts .^ 2 atol = 1.0e-10
+        end
+    end
+end
+
+@testset "MIRK solutions keep their own interpolation stages" begin
+    f!(du, u, p, t) = (du[1] = u[2]; du[2] = -p[1]^2 * u[1]; nothing)
+    bca!(r, u, p) = (r[1] = u[1] - 1; r[2] = u[2]; nothing)
+    bcb!(r, u, p) = nothing
+    prob = TwoPointBVProblem(
+        f!, (bca!, bcb!), [1.0, 0.0], (0.0, 1.0), [1.0];
+        bcresid_prototype = (zeros(2), zeros(0))
+    )
+    for adaptive in (false, true)
+        cache = init(prob, MIRK4(); dt = 0.05, adaptive)
+        first_sol = solve!(cache)
+        first_value = first_sol(0.37)
+        first_deriv = first_sol(0.37, Val{1})
+        first_sol.prob.p[1] = 1.5
+        second_sol = solve!(cache)
+        fresh = solve(prob, MIRK4(); dt = 0.05, adaptive)
+        @test first_sol(0.37) == first_value
+        @test first_sol(0.37, Val{1}) == first_deriv
+        @test first_sol(0.59) ≈ [cos(0.59), -sin(0.59)] atol = 1.0e-6
+        @test second_sol(0.37) ≈ fresh(0.37) atol = 1.0e-6
+        @test second_sol(0.37, Val{1}) ≈ fresh(0.37, Val{1}) atol = 1.0e-5
+        prob.p[1] = 1.0
+    end
+end
+
 @testset "Initial guess after mesh redistribution is the previous interpolant" begin
     function f!(du, u, p, t)
         du[1] = u[2]

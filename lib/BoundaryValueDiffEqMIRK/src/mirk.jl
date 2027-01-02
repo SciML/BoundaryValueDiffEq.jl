@@ -172,11 +172,8 @@ function SciMLBase.__init(
             ]
         )
     end
-    new_stages = if !constraint
-        VectorOfArray([safe_similar(u0, N) for _ in 1:Nig])
-    else
-        VectorOfArray([safe_similar(u0, L_f_prototype) for _ in 1:Nig])
-    end
+    # Full length: these are arguments to `f`, which reads the controls too.
+    new_stages = VectorOfArray([safe_similar(u0, N) for _ in 1:Nig])
 
     # Transform the functions to handle non-vector inputs
     bcresid_prototype = __vec(bcresid_prototype)
@@ -302,7 +299,6 @@ function SciMLBase.solve!(
     (abstol, adaptive, controller, _), _ = __split_kwargs(; cache.kwargs...)
     info::ReturnCode.T = ReturnCode.Success
     prob = cache.prob
-    length_u = cache.in_size
 
     # We do the first iteration outside the loop to preserve type-stability of the
     # `original` field of the solution
@@ -316,27 +312,27 @@ function SciMLBase.solve!(
         end
     end
 
-    # Parameter estimation, put the estimated parameters to sol.prob.p
-    if tune_parameters && SciMLStructures.isscimlstructure(prob.p)
-        tunable_part, repack, _ = SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.p)
-        length_u = cache.M - length(tunable_part)
-        new_p = repack(cache.y₀.u[1][(length_u + 1):end])
+    stage_nodes = recursivecopy(cache.y₀).u
+    u = stage_nodes
+    # Keep the augmented nodes for stage evaluation, and expose only the states.
+    if tune_parameters
+        if SciMLStructures.isscimlstructure(prob.p)
+            tunable_part, repack, _ = SciMLStructures.canonicalize(SciMLStructures.Tunable(), prob.p)
+            length_u = cache.M - length(tunable_part)
+            new_p = repack(stage_nodes[1][(length_u + 1):end])
+        else
+            length_u = cache.M - length(prob.p)
+            new_p = stage_nodes[1][(length_u + 1):end]
+        end
         prob = remake(prob; p = new_p)
-        foreach(x -> resize!(x, length_u), cache.y₀.u)
-        resize!(cache.fᵢ₂_cache, length_u)
-    elseif tune_parameters
-        length_u = cache.M - length(prob.p)
-        prob = remake(prob; p = cache.y₀.u[1][(length_u + 1):end])
-        foreach(x -> resize!(x, length_u), cache.y₀.u)
-        resize!(cache.fᵢ₂_cache, length_u)
+        u = [x[1:length_u] for x in stage_nodes]
     end
 
-    u = recursivecopy(cache.y₀)
-
-    interpolation = __build_interpolation(cache, u.u)
-
+    mesh = copy(cache.mesh)
+    lazy = !adaptive && SciMLBase.successful_retcode(info)
+    interpolation = __build_interpolation(cache, mesh, u, stage_nodes, lazy)
     odesol = SciMLBase.build_solution(
-        prob, cache.alg, cache.mesh, u.u; interp = interpolation, retcode = info
+        prob, cache.alg, mesh, u; interp = interpolation, retcode = info
     )
     return __build_solution(prob, odesol, sol_nlprob)
 end
@@ -356,7 +352,6 @@ function __perform_mirk_iteration(cache::MIRKCache, abstol, adaptive::Bool, cont
 
     error_norm = 2 * abstol
 
-    # Early terminate if non-adaptive
     adaptive || return sol_nlprob, sol_nlprob.retcode, error_norm
 
     info::ReturnCode.T = sol_nlprob.retcode
