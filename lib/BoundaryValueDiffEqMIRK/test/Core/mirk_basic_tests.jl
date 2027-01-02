@@ -491,6 +491,143 @@ end
     end
 end
 
+@testset "maxsol and minsol flat initial guess and AutoFiniteDiff" begin
+    function prob_ext_analytic(u, p, t)
+        return [sin(t), cos(t)]
+    end
+
+    function prob_ext_f!(du, u, p, t)
+        du[1] = u[2]
+        du[2] = -u[1]
+    end
+
+    function prob_ext_bc!(residual, sol, p, t)
+        residual[1] = maxsol(sol, (0.0, pi / 2)) - 1.0
+        residual[2] = minsol(sol, (0.0, pi / 2)) - 0.0
+    end
+
+    prob_ext_fn = ODEFunction(prob_ext_f!, analytic = prob_ext_analytic)
+    prob_ext_tspan = (0.0, pi / 2)
+    prob_flat = BVProblem(prob_ext_fn, prob_ext_bc!, [0.0, 1.0], prob_ext_tspan)
+
+    @testset "Flat initial guess MIRK$order" for order in (4, 6)
+        sol = solve(prob_flat, mirk_solver(Val(order)), dt = 0.05)
+        @test SciMLBase.successful_retcode(sol)
+        @test maximum(abs, sol.resid) < 1.0e-6
+        for t in range(prob_ext_tspan...; length = 21)
+            @test sol(t) ≈ prob_ext_analytic(nothing, nothing, t) atol = 1.0e-5
+        end
+    end
+
+    jac_alg = BVPJacobianAlgorithm(;
+        bc_diffmode = AutoFiniteDiff(), nonbc_diffmode = AutoSparse(AutoFiniteDiff())
+    )
+    prob_perturbed = BVProblem(
+        prob_ext_fn, prob_ext_bc!, (p, t) -> 0.9 .* prob_ext_analytic(nothing, p, t),
+        prob_ext_tspan
+    )
+    @testset "AutoFiniteDiff MIRK$order" for order in (4, 6)
+        sol = @test_nowarn solve(prob_perturbed, mirk_solver(Val(order); jac_alg), dt = 0.05)
+        @test SciMLBase.successful_retcode(sol)
+        @test maximum(abs, sol.resid) < 1.0e-6
+        for t in range(prob_ext_tspan...; length = 21)
+            @test sol(t) ≈ prob_ext_analytic(nothing, nothing, t) atol = 1.0e-5
+        end
+    end
+
+    @testset "Float32 maxsol and minsol" begin
+        function prob_f32_bc!(residual, sol, p, t)
+            residual[1] = maxsol(sol, (0.0f0, Float32(pi / 2))) - 1.0f0
+            residual[2] = minsol(sol, (0.0f0, Float32(pi / 2))) - 0.0f0
+        end
+        prob_f32_tspan = (0.0f0, Float32(pi / 2))
+        prob_f32 = BVProblem(
+            prob_ext_f!, prob_f32_bc!,
+            (p, t) -> Float32[0.9f0 * sin(t), 0.9f0 * cos(t)], prob_f32_tspan
+        )
+        sol = solve(prob_f32, MIRK4(), dt = 0.05f0)
+        @test SciMLBase.successful_retcode(sol)
+        @test eltype(sol.t) === Float32
+        @test eltype(first(sol.u)) === Float32
+        @test maximum(abs, sol.resid) < 1.0f-4
+        for t in range(prob_f32_tspan...; length = 11)
+            @test sol(t) ≈ Float32[sin(t), cos(t)] atol = 1.0f-3
+        end
+    end
+end
+
+@testset "EvalSol and maxsol/minsol domain handling" begin
+    using BoundaryValueDiffEqCore: EvalSol
+
+    function f_osc!(du, u, p, t)
+        du[1] = u[2]
+        du[2] = -u[1]
+    end
+    function bc_osc!(res, sol, p, t)
+        res[1] = sol(0.0)[1]
+        res[2] = sol(Float64(pi) / 2)[1] - 1.0
+    end
+    prob_osc = BVProblem(f_osc!, bc_osc!, (p, t) -> [sin(t), cos(t)], (0.0, Float64(pi)))
+
+    for (label, alg) in (
+            ("default", MIRK4()),
+            (
+                "AutoFiniteDiff",
+                MIRK4(;
+                    jac_alg = BVPJacobianAlgorithm(;
+                        bc_diffmode = AutoFiniteDiff(),
+                        nonbc_diffmode = AutoSparse(AutoFiniteDiff())
+                    )
+                ),
+            ),
+        )
+        cache = init(prob_osc, alg, dt = 0.05)
+        sol = solve!(cache)
+        @test SciMLBase.successful_retcode(sol)
+        eval_sol = EvalSol(sol.u, sol.t, cache)
+
+        @testset "$label" begin
+            @test isempty(eval_sol(Float64[]))
+
+            r_fwd = eval_sol([eval_sol.t[1], 0.7, eval_sol.t[end]])
+            @test length(r_fwd) == 3
+            @test r_fwd[1] == sol.u[1]
+            @test r_fwd[2] ≈ sol(0.7) atol = 1.0e-5
+            @test r_fwd[3] == sol.u[end]
+
+            r_rev = eval_sol([eval_sol.t[end], 0.7, eval_sol.t[1]])
+            @test length(r_rev) == 3
+            @test r_rev[1] == sol.u[end]
+            @test r_rev[2] ≈ sol(0.7) atol = 1.0e-5
+            @test r_rev[3] == sol.u[1]
+
+            d_mid = eval_sol(0.7, Val{1})
+            @test eltype(d_mid) === Float64
+            @test d_mid ≈ [cos(0.7), -sin(0.7)] atol = 1.0e-5
+
+            d_zero = eval_sol(0, Val{1})
+            @test eltype(d_zero) === Float64
+            @test d_zero ≈ [1.0, 0.0] atol = 1.0e-5
+
+            @test maxsol(eval_sol, (0.5, 2.5)) ≈ 1.0 atol = 1.0e-5
+            @test minsol(eval_sol, (0.5, 2.5)) ≈ cos(2.5) atol = 1.0e-5
+            @test maxsol(eval_sol, (0.5, 1.0)) ≈ cos(0.5) atol = 1.0e-5
+            @test minsol(eval_sol, (0.5, 1.0)) ≈ sin(0.5) atol = 1.0e-5
+
+            @test maxsol(eval_sol, (2.5, 0.5)) == maxsol(eval_sol, (0.5, 2.5))
+            @test minsol(eval_sol, (2.5, 0.5)) == minsol(eval_sol, (0.5, 2.5))
+
+            @test maxsol(eval_sol, (0.7, 0.7)) ≈ max(sin(0.7), cos(0.7)) atol = 1.0e-5
+            @test minsol(eval_sol, (0.7, 0.7)) ≈ min(sin(0.7), cos(0.7)) atol = 1.0e-5
+
+            @test maxsol(eval_sol, (-1.0, 5.0)) ≈ 1.0 atol = 1.0e-5
+            @test minsol(eval_sol, (-1.0, 5.0)) ≈ -1.0 atol = 1.0e-5
+            @test maxsol(eval_sol, (-2.0, -1.0)) ≈ 1.0 atol = 1.0e-5
+            @test minsol(eval_sol, (-2.0, -1.0)) ≈ 0.0 atol = 1.0e-5
+        end
+    end
+end
+
 @testset "Test unknown parameters estimation" begin
     tspan = (0.0, pi)
     function f!(du, u, p, t)
