@@ -21,9 +21,10 @@ run_qa(
         all_qualified_accesses_are_public = (;
             ignore = (
                 # ForwardDiff declares no `public` names at all (it exports only
-                # `DiffResults`), so its documented in-place AD entry point has no
+                # `DiffResults`), so its documented in-place AD API has no
                 # public spelling to switch to.
                 :jacobian!,
+                :JacobianConfig,
             ),
         ),
         all_explicit_imports_are_public = (;
@@ -61,3 +62,20 @@ run_qa(
 )
 
 test_reexport_surface(BoundaryValueDiffEq, ROOT_REEXPORTS, @__MODULE__)
+
+const ColnewExt = Base.get_extension(BoundaryValueDiffEq, :BoundaryValueDiffEqODEInterfaceExt)
+function boundary!(r, x, p)
+    r[1] = p[1] * x[1] * x[2] + p[2] * x[end]
+    return nothing
+end
+
+@testset "COLNEW boundary workspace dispatch" begin
+    state = [1.0, 4.0, 5.0]
+    row = similar(state)
+    _, derivative! = ColnewExt.colnew_boundary_callbacks(
+        boundary!, [2.0, 3.0], zeros(1), Float64, state, true, false
+    )
+    JET.@test_opt target_modules = (ColnewExt,) derivative!(1, state, row)
+    @test derivative!(1, state, row) === nothing
+    @test row ≈ [8.0, 2.0, 3.0]
+end

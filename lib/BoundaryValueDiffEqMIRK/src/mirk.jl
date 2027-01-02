@@ -966,6 +966,9 @@ function __construct_problem(
             @view(bcresid_prototype[1:prod(cache.resid_size[1])]),
             @view(bcresid_prototype[(prod(cache.resid_size[1]) + 1):end]), cache.M, N
         )
+        if isnothing(cache.alg.nlsolve) && !isnothing(cache.alg.optimize)
+            sparse_jacobian_prototype = sparse(sparse_jacobian_prototype)
+        end
         AutoSparse(
             get_dense_ad(jac_alg.diffmode);
             sparsity_detector = ADTypes.KnownJacobianSparsityDetector(sparse_jacobian_prototype),

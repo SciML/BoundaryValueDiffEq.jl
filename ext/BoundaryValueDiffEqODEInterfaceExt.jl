@@ -269,6 +269,83 @@ end
 #-------
 # COLNEW
 #-------
+function colnew_perturbed_residual(f, i, z)
+    try
+        return f(i, z)
+    catch err
+        err isa DomainError || rethrow()
+        return NaN
+    end
+end
+
+function colnew_boundary_row!(row, f, i, z, linear, trial, value)
+    copyto!(trial, z)
+    precision = max(eps(float(one(value))), eps(eltype(z)))
+    for j in eachindex(z)
+        zj = z[j]
+        isfinite(zj) || throw(DomainError(zj, "COLNEW boundary state must be finite"))
+        scale = max(one(zj), abs(zj))
+        step = linear ? max(scale, abs(value)) : cbrt(precision) * scale
+        slope = oftype(zj, NaN)
+        while step >= precision * scale
+            plus, minus = zj + step, zj - step
+            trial[j] = plus
+            upper = isfinite(plus) ? colnew_perturbed_residual(f, i, trial) : NaN
+            trial[j] = minus
+            lower = isfinite(minus) ? colnew_perturbed_residual(f, i, trial) : NaN
+            if isfinite(upper) && isfinite(lower)
+                slope = (upper - lower) / (plus - minus)
+                break
+            elseif !isfinite(slope)
+                slope = isfinite(upper) ? (upper - value) / (plus - zj) : (value - lower) / (zj - minus)
+            end
+            step /= 2
+        end
+        isfinite(slope) || throw(DomainError(zj, "COLNEW could not differentiate the boundary residual"))
+        row[j] = slope
+        trial[j] = zj
+    end
+    return nothing
+end
+
+function colnew_boundary_callbacks(callback, p, prototype, ::Type{T}, z, iip, linear) where {T}
+    buffer = zeros(iip ? T : eltype(z), length(prototype))
+    native = iip && !applicable(callback, buffer, z, p) ? zeros(eltype(prototype), length(buffer)) : buffer
+    return colnew_boundary_callbacks(callback, p, native, z, iip, linear)
+end
+
+function colnew_boundary_callbacks(callback, p, buffer, z, iip, linear)
+    evaluate! = if iip
+        (out, x) -> begin
+            fill!(out, zero(eltype(out)))
+            callback(out, x, p)
+        end
+    else
+        (out, x) -> (out .= callback(x, p))
+    end
+    residual = iip ? (i, x) -> (evaluate!(buffer, x); buffer[i]) : (i, x) -> callback(x, p)[i]
+    values, jacobian, trial = similar(z, length(buffer)), similar(z, length(buffer), length(z)), similar(z)
+    config = ForwardDiff.JacobianConfig(evaluate!, values, z)
+    derivative! = (i, x, row) -> begin
+        value = residual(i, x)
+        isfinite(value) || throw(DomainError(value, "COLNEW boundary residual must be finite"))
+        if value isa eltype(z)
+            try
+                ForwardDiff.jacobian!(jacobian, evaluate!, values, x, config)
+                derivatives = view(jacobian, i, :)
+                if isfinite(values[i]) && all(isfinite, derivatives)
+                    row .= derivatives
+                    return nothing
+                end
+            catch err
+                err isa Union{MethodError, TypeError} || rethrow()
+            end
+        end
+        return colnew_boundary_row!(row, residual, i, x, linear, trial, value)
+    end
+    return residual, derivative!
+end
+
 function SciMLBase.__solve(
         prob::BVProblem, alg::COLNEW; maxiters = 1000,
         reltol = 1.0e-3, dt = 0.0, verbose = true, kwargs...
@@ -279,30 +356,12 @@ function SciMLBase.__solve(
 
     t₀, t₁ = prob.tspan
     u0_ = __extract_u0(prob.u0, prob.p, t₀)
-    u0_size = size(u0_)
     n = __initial_guess_length(prob.u0)
 
-    u0 = __flatten_initial_guess(prob.u0)
     mesh = __extract_mesh(prob.u0, t₀, t₁, ifelse(n == -1, dt, n - 1))
-    if u0 === nothing
-        # initial_guess function was provided
-        u0 = mapreduce(@closure(t -> vec(__initial_guess(prob.u0, prob.p, t))), hcat, mesh)
-    end
-
     no_odes = length(u0_)
-
-    # has_initial_guess = prob.u0 isa AbstractVector{<:AbstractArray}
-    # dt ≤ 0 && throw(ArgumentError("dt must be positive"))
-    # no_odes, n, u0 = if has_initial_guess
-    #     length(first(prob.u0)), (length(prob.u0) - 1), reduce(hcat, prob.u0)
-    # else
-    #     length(prob.u0), Int(cld((prob.tspan[2] - prob.tspan[1]), dt)), prob.u0
-    # end
-
-    T = eltype(u0)
-    # mesh = collect(range(prob.tspan[1], stop = prob.tspan[2], length = n + 1))
     orders = ones(Int, no_odes)
-    _tspan = [prob.tspan[1], prob.tspan[2]]
+    _tspan = Float64[t₀, t₁]
     iip = SciMLBase.isinplace(prob)
 
     rhs = @closure (t, u, du) -> begin
@@ -330,49 +389,32 @@ function SciMLBase.__solve(
                 return
             end
         end
-    else
+    elseif iip
         jac = prob.f.jac
+    else
+        jac = @closure (df, u, p, t) -> (df .= prob.f.jac(u, p, t))
     end
     Drhs = @closure (t, u, df) -> jac(df, u, prob.p, t)
 
-    bcresid_prototype, _ = __get_bcresid_prototype(prob.problem_type, prob, u0)
-
-    if prob.problem_type isa TwoPointBVProblem
+    twopoint = prob.problem_type isa TwoPointBVProblem
+    linear = alg.bvpclass == 0
+    if twopoint
+        samples = __flatten_initial_guess(prob.u0)
+        T = samples === nothing && iip ?
+            mapreduce(t -> eltype(__initial_guess(prob.u0, prob.p, t)), promote_type, Iterators.drop(mesh, 1); init = eltype(u0_)) :
+            eltype(samples === nothing ? u0_ : samples)
+        bcresid_prototype, _ = __get_bcresid_prototype(prob.problem_type, prob, u0_)
         n_bc_a = length(first(bcresid_prototype))
         n_bc_b = length(last(bcresid_prototype))
         zeta = vcat(fill(first(prob.tspan), n_bc_a), fill(last(prob.tspan), n_bc_b))
-        bc = @closure (i, z, resid) -> begin
-            tmpa = copy(z)
-            tmpb = copy(z)
-            tmp_resid_a = zeros(T, n_bc_a)
-            tmp_resid_b = zeros(T, n_bc_b)
-            prob.f.bc[1](tmp_resid_a, tmpa, prob.p)
-            prob.f.bc[2](tmp_resid_b, tmpb, prob.p)
-
-            for j in 1:n_bc_a
-                if i == j
-                    resid[1] = tmp_resid_a[j]
-                end
-            end
-            for j in 1:n_bc_b
-                if i == (j + n_bc_a)
-                    resid[1] = tmp_resid_b[j]
-                end
-            end
+        native_state = zeros(Float64, no_odes)
+        (left_bc, left_derivative!), (right_bc, right_derivative!) =
+            map(prob.f.bc, bcresid_prototype) do callback, prototype
+            colnew_boundary_callbacks(callback, prob.p, prototype, T, native_state, iip, linear)
         end
-
-        Dbc = @closure (i, z, dbc) -> begin
-            for j in 1:n_bc_a
-                if i == j
-                    dbc[i] = 1.0
-                end
-            end
-            for j in 1:n_bc_b
-                if i == (j + n_bc_a)
-                    dbc[i] = 1.0
-                end
-            end
-        end
+        condition = (i, z) -> i <= n_bc_a ? left_bc(i, z) : right_bc(i - n_bc_a, z)
+        bc = (i, z, r) -> (r[1] = condition(i, z))
+        Dbc = (i, z, row) -> i <= n_bc_a ? left_derivative!(i, z, row) : right_derivative!(i - n_bc_a, z, row)
         fixed_points = nothing
     else
         zeta = sort(alg.zeta)
@@ -398,7 +440,24 @@ function SciMLBase.__solve(
         )
     end
 
-    sol, retcode, stats = colnew(_tspan, orders, zeta, rhs, Drhs, bc, Dbc, nothing, opt)
+    guess = if !linear && twopoint
+        @closure (t, z, dmx) -> begin
+            if samples === nothing
+                z .= vec(__initial_guess(prob.u0, prob.p, t))
+            else
+                i = n <= 1 ? 1 : max(1, searchsortedlast(mesh, t))
+                if n <= 1 || i == n || t <= mesh[i]
+                    @views z .= samples[:, i]
+                else
+                    fraction = (t - mesh[i]) / (mesh[i + 1] - mesh[i])
+                    @views z .= (1 - fraction) .* samples[:, i] .+ fraction .* samples[:, i + 1]
+                end
+            end
+            t == _tspan[1] || t == _tspan[2] ? fill!(dmx, 0) : rhs(t, z, dmx)
+            return nothing
+        end
+    end
+    sol, retcode, stats = colnew(_tspan, orders, zeta, rhs, Drhs, bc, Dbc, guess, opt)
 
     if retcode == 0
         @SciMLMessage(
@@ -426,6 +485,24 @@ function SciMLBase.__solve(
         )
     end
 
+    successful = retcode > 0
+    if successful && linear && twopoint
+        boundary_reltol = reltol isa Number ? reltol :
+            minimum(Iterators.filter(!isnan, convert(Vector{Float64}, reltol)))
+        left, right = evalSolution(sol, t₀), evalSolution(sol, t₁)
+        origin, row = zero(left), similar(left)
+        successful = all(eachindex(zeta)) do i
+            state = i <= n_bc_a ? left : right
+            value = condition(i, state)
+            offset = condition(i, origin)
+            isfinite(value) && isfinite(offset) || return false
+            precision = max(eps(eltype(state)), eps(float(one(value))))
+            abs(value) <= max(boundary_reltol, precision) * max(1, abs(offset)) && return true
+            Dbc(i, state, row)
+            state_scale = sum(j -> abs(row[j]) * max(abs(left[j]), abs(right[j])), eachindex(row))
+            return isfinite(state_scale) && abs(value) <= precision * state_scale
+        end
+    end
     evalsol = evalSolution(sol, mesh)
     destats = SciMLBase.DEStats(
         stats["no_rhs_calls"], 0, 0, 0, stats["no_jac_calls"], 0, 0, 0, 0, 0, 0, 0, 0
@@ -433,7 +510,7 @@ function SciMLBase.__solve(
 
     return SciMLBase.build_solution(
         prob, alg, mesh, collect(Vector{eltype(evalsol)}, eachrow(evalsol));
-        retcode = retcode > 0 ? ReturnCode.Success : ReturnCode.Failure,
+        retcode = successful ? ReturnCode.Success : ReturnCode.Failure,
         stats = destats, original = (sol, retcode, stats)
     )
 end
