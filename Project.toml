@@ -1,6 +1,6 @@
 name = "BoundaryValueDiffEq"
 uuid = "764a87c0-6b3e-53db-9096-fe964310641d"
-version = "5.25.3"
+version = "5.25.4"
 
 [deps]
 ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
@@ -41,7 +41,7 @@ BoundaryValueDiffEqMIRK = "1.18.0"
 BoundaryValueDiffEqMIRKN = "1.17.0"
 BoundaryValueDiffEqShooting = "1.18.0"
 DiffEqBase = "7.5"
-DiffEqDevTools = "3"
+DiffEqDevTools = "3, 5.0"
 DifferentiationInterface = "0.7.15"
 FastClosures = "0.3.2"
 ForwardDiff = "1.4"

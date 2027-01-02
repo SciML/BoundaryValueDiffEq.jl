@@ -716,3 +716,11 @@ end
     @test maximum(abs(sol(t)[1] - (2 + t^3 / 3)) for t in 0.0:(1 / 128):1.0) < 0.004
     @test maximum(abs(f(sol(t), nothing, t)[2]) for t in 0.0625:0.125:0.9375) < 1.0e-12
 end
+
+@testset "Ascher guess with unequal repeated samples" begin
+    times = [0.0, 0.5, 0.5, 1.0]
+    samples = [[0.0], [1.0], [3.0], [5.0]]
+    @test BoundaryValueDiffEqAscher.__ascher_linear_interp_state(samples, times, 0.25) == [0.5]
+    @test BoundaryValueDiffEqAscher.__ascher_linear_interp_state(samples, times, 0.5) == [3.0]
+    @test BoundaryValueDiffEqAscher.__ascher_linear_interp_state(samples, times, 0.75) == [4.0]
+end
